@@ -62,6 +62,10 @@ jobs:
           OUT="$GITHUB_WORKSPACE/test-results/linux-vm"
           mkdir -p "$OUT"
           LOG="$OUT/$VERSION-runtime.log"
+          # Remove old committed captures for this exact version. scrot otherwise
+          # creates _000/_001 suffixed filenames, while the image-diff checks
+          # would keep reading the stale unsuffixed image from an earlier run.
+          rm -f "$OUT/$VERSION-"*.png "$LOG" "$OUT/$VERSION-openbox.log"
           export LIBGL_ALWAYS_SOFTWARE=1
           export GALLIUM_DRIVER=llvmpipe
           export MESA_GL_VERSION_OVERRIDE=3.3
