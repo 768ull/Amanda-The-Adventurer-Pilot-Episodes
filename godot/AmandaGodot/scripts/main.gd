@@ -8,7 +8,7 @@ const AUDIO_EXTENSIONS: Array[String] = ["wav", "ogg", "mp3"]
 const MODEL_EXTENSIONS: Array[String] = ["glb", "gltf", "obj", "fbx"]
 const VIDEO_EXTENSIONS: Array[String] = ["ogv", "webm", "mp4", "mkv"]
 
-var player: AmandaPlayer
+var player: CharacterBody3D
 var audio_player: AudioStreamPlayer
 var selected_version: String = "v1.4.2"
 
@@ -310,7 +310,7 @@ func _start_game() -> void:
 	title_overlay.visible = false
 	library_panel.visible = false
 	game_hud.visible = true
-	player.controls_enabled = true
+	player.set("controls_enabled", true)
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
@@ -324,7 +324,7 @@ func open_tv() -> void:
 
 func _show_library(heading: String) -> void:
 	if player != null:
-		player.controls_enabled = false
+		player.set("controls_enabled", false)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	library_title.text = heading
 	library_panel.visible = true
@@ -334,7 +334,7 @@ func _show_library(heading: String) -> void:
 func _close_library() -> void:
 	library_panel.visible = false
 	if game_started:
-		player.controls_enabled = true
+		player.set("controls_enabled", true)
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
