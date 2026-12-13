@@ -164,8 +164,8 @@ jobs:
       - name: Publish five installers as a separate GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: Amanda-Windows-Installers-v1
-          name: Amanda - Instaladores para Windows
+          tag_name: Amanda-Windows-Installers-v2
+          name: Amanda - Instaladores para Windows (início direto)
           target_commitish: ${{ github.sha }}
           draft: false
           prerelease: false
