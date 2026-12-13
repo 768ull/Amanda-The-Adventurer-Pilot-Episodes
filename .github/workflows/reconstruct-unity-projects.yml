@@ -1,0 +1,155 @@
+name: Reconstruct Amanda Unity projects for Linux port
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/reconstruct-unity-projects.yml"
+      - "linux/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reconstruct-unity-projects:
+    name: Reconstruct five Unity projects from the supplied builds
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download AssetRipper 2.0.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $toolUrl = "https://github.com/AssetRipper/AssetRipper/releases/download/2.0.0/AssetRipper_win_x64.zip"
+          $toolZip = Join-Path $env:RUNNER_TEMP "AssetRipper_win_x64.zip"
+          $toolDir = Join-Path $env:RUNNER_TEMP "AssetRipper"
+          Invoke-WebRequest -Uri $toolUrl -OutFile $toolZip -Headers @{ "User-Agent" = "Amanda-Unity-Reconstruction" }
+          Expand-Archive -LiteralPath $toolZip -DestinationPath $toolDir -Force
+          $app = Get-ChildItem -LiteralPath $toolDir -Recurse -File -Filter "AssetRipper.exe" | Select-Object -First 1
+          if (-not $app) { throw "AssetRipper.exe was not found in the official Windows x64 release." }
+          "ASSET_RIPPER_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Download and reconstruct all five game versions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $releaseUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/Amanda"
+          $release = Invoke-RestMethod -Uri $releaseUrl -Headers @{ "User-Agent" = "Amanda-Unity-Reconstruction" }
+          $packages = @(
+            @{ Name = "Amanda.v1.zip"; Folder = "Amanda-v1" },
+            @{ Name = "Amanda.v1.1.zip"; Folder = "Amanda-v1.1" },
+            @{ Name = "Amanda.v1.2.zip"; Folder = "Amanda-v1.2" },
+            @{ Name = "Amanda.V1.3.zip"; Folder = "Amanda-v1.3" },
+            @{ Name = "Amanda.V1.4.2.zip"; Folder = "Amanda-v1.4.2" }
+          )
+
+          $sourceRoot = Join-Path $env:RUNNER_TEMP "Amanda-original-builds"
+          $projectRoot = Join-Path $env:GITHUB_WORKSPACE "reconstructed-projects"
+          $logsRoot = Join-Path $env:GITHUB_WORKSPACE "linux-reconstruction-logs"
+          New-Item -ItemType Directory -Path $sourceRoot,$projectRoot,$logsRoot -Force | Out-Null
+          $ripLog = Join-Path $logsRoot "assetripper.log"
+          $port = 38765
+          $process = Start-Process -FilePath $env:ASSET_RIPPER_EXE -ArgumentList @("--headless","--port",$port.ToString(),"--log","--log-path",$ripLog) -PassThru -WindowStyle Hidden
+
+          try {
+            $baseUrl = "http://127.0.0.1:$port"
+            $ready = $false
+            for ($i = 0; $i -lt 90; $i++) {
+              if ($process.HasExited) { throw "AssetRipper exited before its local API became ready." }
+              try {
+                $response = Invoke-WebRequest -Uri "$baseUrl/" -TimeoutSec 5
+                if ($response.StatusCode -ge 200 -and $response.StatusCode -lt 500) {
+                  $ready = $true
+                  break
+                }
+              } catch {
+                Start-Sleep -Seconds 2
+              }
+            }
+            if (-not $ready) { throw "AssetRipper local API did not become ready." }
+
+            $summary = [System.Collections.Generic.List[string]]::new()
+            $summary.Add("# Amanda reconstructed Unity projects")
+            $summary.Add("")
+            $summary.Add("Created with the official AssetRipper 2.0.0 Windows x64 release.")
+            $summary.Add("These are reconstructed projects from compiled game builds, not the original Unity source projects.")
+            $summary.Add("")
+
+            foreach ($package in $packages) {
+              Write-Host "=== Processing $($package.Name) ==="
+              $asset = $release.assets | Where-Object { $_.name -ceq $package.Name } | Select-Object -First 1
+              if (-not $asset) { throw "Original ZIP package not found: $($package.Name)" }
+
+              $zipPath = Join-Path $sourceRoot $package.Name
+              $extractPath = Join-Path $sourceRoot $package.Folder
+              $exportPath = Join-Path $projectRoot $package.Folder
+              Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers @{ "User-Agent" = "Amanda-Unity-Reconstruction" }
+              New-Item -ItemType Directory -Path $extractPath -Force | Out-Null
+              Expand-Archive -LiteralPath $zipPath -DestinationPath $extractPath -Force
+
+              $gameExe = Get-ChildItem -LiteralPath $extractPath -Recurse -File -Filter "Amanda The Adventurer.exe" | Select-Object -First 1
+              if (-not $gameExe) { throw "Main Windows game executable was not found in $($package.Name)." }
+              $gameRoot = $gameExe.Directory.FullName
+              $dataFolder = Join-Path $gameRoot ($gameExe.BaseName + "_Data")
+              if (-not (Test-Path $dataFolder)) {
+                $dataFolder = Get-ChildItem -LiteralPath $gameRoot -Directory -Filter "*_Data" | Select-Object -First 1 -ExpandProperty FullName
+              }
+              if (-not $dataFolder -or -not (Test-Path $dataFolder)) { throw "Unity *_Data directory is missing for $($package.Name)." }
+
+              Invoke-WebRequest -Uri "$baseUrl/Reset" -Method Post -TimeoutSec 30 | Out-Null
+              Invoke-WebRequest -Uri "$baseUrl/LoadFolder" -Method Post -ContentType "application/x-www-form-urlencoded" -Body @{ Path = $gameRoot } -TimeoutSec 900 | Out-Null
+
+              New-Item -ItemType Directory -Path $exportPath -Force | Out-Null
+              Invoke-WebRequest -Uri "$baseUrl/Export/UnityProject" -Method Post -ContentType "application/x-www-form-urlencoded" -Body @{ Path = $exportPath; CreateSubfolder = "false" } -TimeoutSec 3600 | Out-Null
+
+              $assetsDir = Join-Path $exportPath "Assets"
+              $packagesDir = Join-Path $exportPath "Packages"
+              $settingsDir = Join-Path $exportPath "ProjectSettings"
+              if (-not (Test-Path $assetsDir) -or -not (Test-Path $settingsDir)) {
+                throw "AssetRipper did not produce a valid Unity project structure for $($package.Name)."
+              }
+
+              $sceneCount = @(Get-ChildItem -LiteralPath $assetsDir -Recurse -File -Filter "*.unity").Count
+              $scriptCount = @(Get-ChildItem -LiteralPath $assetsDir -Recurse -File -Filter "*.cs").Count
+              $assetCount = @(Get-ChildItem -LiteralPath $assetsDir -Recurse -File).Count
+              $versionFile = Join-Path $settingsDir "ProjectVersion.txt"
+              $unityVersion = "Not recorded"
+              if (Test-Path $versionFile) {
+                $versionText = Get-Content -LiteralPath $versionFile -Raw
+                if ($versionText -match "m_EditorVersion:\\s*(.+)") { $unityVersion = $Matches[1].Trim() }
+              }
+
+              $summary.Add("## $($package.Folder)")
+              $summary.Add("")
+              $summary.Add("- Unity editor version: $unityVersion")
+              $summary.Add("- Reconstructed assets/files: $assetCount")
+              $summary.Add("- Recovered scenes: $sceneCount")
+              $summary.Add("- Exported C# scripts: $scriptCount")
+              $summary.Add("- Packages manifest present: $(Test-Path (Join-Path $packagesDir 'manifest.json'))")
+              $summary.Add("- ProjectSettings present: $(Test-Path $settingsDir)")
+              $summary.Add("")
+            }
+
+            $reportPath = Join-Path $projectRoot "RECONSTRUCTION-REPORT.md"
+            $summary | Set-Content -LiteralPath $reportPath -Encoding utf8
+            $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+          finally {
+            if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+          }
+
+      - name: Upload reconstructed Unity projects
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Reconstructed-Unity-Projects
+          path: |
+            reconstructed-projects/
+            linux-reconstruction-logs/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
