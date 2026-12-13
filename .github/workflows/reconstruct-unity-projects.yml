@@ -113,12 +113,22 @@ jobs:
               New-Item -ItemType Directory -Path $exportPath -Force | Out-Null
               Invoke-WebRequest -Uri "$baseUrl/Export/UnityProject" -Method Post -ContentType "application/x-www-form-urlencoded" -Body @{ Path = $exportPath; CreateSubfolder = "false" } -TimeoutSec 3600 | Out-Null
 
-              $assetsDir = Join-Path $exportPath "Assets"
-              $packagesDir = Join-Path $exportPath "Packages"
-              $settingsDir = Join-Path $exportPath "ProjectSettings"
-              if (-not (Test-Path $assetsDir) -or -not (Test-Path $settingsDir)) {
-                throw "AssetRipper did not produce a valid Unity project structure for $($package.Name)."
+              # AssetRipper may place the exported Unity project in a named child folder.
+              $settingsDirectory = Get-ChildItem -LiteralPath $exportPath -Recurse -Directory -Filter "ProjectSettings" -ErrorAction SilentlyContinue | Select-Object -First 1
+              $assetsDirectory = Get-ChildItem -LiteralPath $exportPath -Recurse -Directory -Filter "Assets" -ErrorAction SilentlyContinue | Select-Object -First 1
+              if (-not $settingsDirectory -or -not $assetsDirectory) {
+                Write-Host "Export folder contents:"
+                Get-ChildItem -LiteralPath $exportPath -Force -Recurse | Select-Object -First 120 FullName,Length,Mode | Format-Table -AutoSize | Out-String | Write-Host
+                if (Test-Path $ripLog) {
+                  Write-Host "Last AssetRipper log lines:"
+                  Get-Content -LiteralPath $ripLog -Tail 160 | Write-Host
+                }
+                throw "AssetRipper did not produce Assets and ProjectSettings for $($package.Name)."
               }
+
+              $assetsDir = $assetsDirectory.FullName
+              $settingsDir = $settingsDirectory.FullName
+              $packagesDir = Join-Path $settingsDirectory.Parent.FullName "Packages"
 
               $sceneCount = @(Get-ChildItem -LiteralPath $assetsDir -Recurse -File -Filter "*.unity").Count
               $scriptCount = @(Get-ChildItem -LiteralPath $assetsDir -Recurse -File -Filter "*.cs").Count
@@ -149,13 +159,14 @@ jobs:
             if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force }
           }
 
-      - name: Upload reconstructed Unity projects
+      - name: Upload reconstructed Unity projects and diagnostics
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Amanda-Reconstructed-Unity-Projects
           path: |
             reconstructed-projects/
             linux-reconstruction-logs/
-          if-no-files-found: error
+          if-no-files-found: warn
           compression-level: 0
           retention-days: 30
