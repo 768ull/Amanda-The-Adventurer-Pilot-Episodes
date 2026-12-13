@@ -113,10 +113,25 @@ jobs:
 
           dotnet tool install ilspycmd --tool-path "tools/ilspycmd" --version 11.3.0.10298
           if ($LASTEXITCODE -ne 0) { throw "Could not install ILSpy command-line decompiler." }
-          $ilspyExe = Join-Path $PWD.Path "tools/ilspycmd/ilspycmd.exe"
-          if (-not (Test-Path -LiteralPath $ilspyExe)) { throw "ilspycmd.exe was not found after installation." }
-          "ILSPY_EXE=$ilspyExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          & $ilspyExe --version
+          $ilspyRoot = Join-Path $PWD.Path "tools/ilspycmd"
+          $ilspyEntry = Get-ChildItem -LiteralPath $ilspyRoot -Recurse -File |
+            Where-Object { $_.Name -ieq "ilspycmd.exe" -or $_.Name -ieq "ilspycmd.dll" } |
+            Select-Object -First 1
+          if (-not $ilspyEntry) {
+            Get-ChildItem -LiteralPath $ilspyRoot -Recurse -File |
+              Select-Object -First 60 FullName,Length | Format-Table -AutoSize | Out-String | Write-Host
+            throw "Neither the ILSpy executable shim nor ilspycmd.dll was found after successful tool installation."
+          }
+          $ilspyKind = if ($ilspyEntry.Extension -ieq ".exe") { "exe" } else { "dll" }
+          "ILSPY_PATH=$($ilspyEntry.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ILSPY_KIND=$ilspyKind" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "ILSpy entry point found ($ilspyKind): $($ilspyEntry.FullName)"
+          if ($ilspyKind -eq "exe") {
+            & $ilspyEntry.FullName --version
+          } else {
+            & dotnet $ilspyEntry.FullName --version
+          }
+          if ($LASTEXITCODE -ne 0) { throw "ILSpy command-line entry point failed its version check." }
 
       - name: Recover data from all five original Amanda builds
         shell: pwsh
@@ -281,8 +296,13 @@ jobs:
                 $decompileLog = Join-Path $decompiledLogs "$baseName.log"
                 New-Item -ItemType Directory -Force -Path $assemblyOut | Out-Null
                 try {
-                  & $env:ILSPY_EXE -p -o $assemblyOut --referencepath $managedOut --disable-updatecheck --ignore-decompilation-errors $dll.FullName 2>&1 |
-                    Tee-Object -FilePath $decompileLog
+                  if ($env:ILSPY_KIND -eq "exe") {
+                    & $env:ILSPY_PATH -p -o $assemblyOut --referencepath $managedOut --disable-updatecheck --ignore-decompilation-errors $dll.FullName 2>&1 |
+                      Tee-Object -FilePath $decompileLog
+                  } else {
+                    & dotnet $env:ILSPY_PATH -p -o $assemblyOut --referencepath $managedOut --disable-updatecheck --ignore-decompilation-errors $dll.FullName 2>&1 |
+                      Tee-Object -FilePath $decompileLog
+                  }
                   $decompileCode = $LASTEXITCODE
                   if ($decompileCode -eq 0) {
                     $decompiledAssemblies++
