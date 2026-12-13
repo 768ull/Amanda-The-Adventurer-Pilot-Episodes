@@ -121,6 +121,7 @@ jobs:
           $results.Add("The outputs are supplemental exports, kept separate from the AssetRipper reconstructed Unity project.")
           $results.Add("")
           $passResults = [System.Collections.Generic.List[string]]::new()
+          $script:UnityRiftFatalPass = $false
 
           function Invoke-UnityRiftPass {
             param(
@@ -140,9 +141,20 @@ jobs:
               $_ | Out-String | Set-Content -LiteralPath $logPath -Encoding utf8
               $code = 99
             }
-            $status = if ($code -eq 0) { "completed" } elseif ($code -eq 2) { "completed with partial asset failures" } else { "failed (exit $code)" }
-            $passResults.Add("- ${Name}: $status")
+
+            if ($code -eq 0) {
+              $status = "completed"
+            } elseif ($code -eq 2) {
+              $status = "completed with partial asset failures (outputs retained)"
+            } else {
+              $status = "fatal failure (exit $code)"
+              $script:UnityRiftFatalPass = $true
+            }
+            $passResults.Add("- " + $Name + ": " + $status)
             Write-Host "UnityRift pass '$Name' exit code: $code"
+            # UnityRift exit code 2 means partial asset failures, not a total export failure.
+            # Keep its generated output and prevent pwsh from propagating the exit code.
+            $global:LASTEXITCODE = 0
           }
 
           # Inventory includes all Unity object types and an XML asset list.
@@ -181,14 +193,24 @@ jobs:
             "-o", $mono, "--log-level", "debug", "--log-output", "both"
           )
 
-          # Recover C#-like stubs and retain managed or Cpp2IL-generated assemblies.
-          # Mono builds may include method IL; IL2CPP dummy assemblies are metadata-only.
+          # Preserve every managed assembly separately, including framework dependencies.
           $dotnetOut = Join-Path $root "dotnet-code-recovery"
-          New-Item -ItemType Directory -Path $dotnetOut -Force | Out-Null
-          Invoke-UnityRiftPass -Name "dotnet-assemblies-and-stubs" -Arguments @(
-            $gameRoot, "-m", "dotnet", "--dotnet-to-files",
-            "--dotnet-export-dll", "--dotnet-il",
-            "-o", $dotnetOut, "--log-level", "debug", "--log-output", "both"
+          $assembliesOut = Join-Path $dotnetOut "all-managed-assemblies"
+          New-Item -ItemType Directory -Path $assembliesOut -Force | Out-Null
+          Invoke-UnityRiftPass -Name "all-managed-assemblies" -Arguments @(
+            $gameRoot, "-m", "dotnet", "--dotnet-export-dll",
+            "-o", $assembliesOut, "--log-level", "info", "--log-output", "both"
+          )
+
+          # Generate source-like output only from the actual game assembly.
+          # This avoids irrelevant .NET framework types with invalid surrogate constants.
+          # --dotnet-il preserves method IL present in the original Mono assembly.
+          $gameCodeOut = Join-Path $dotnetOut "game-code"
+          New-Item -ItemType Directory -Path $gameCodeOut -Force | Out-Null
+          Invoke-UnityRiftPass -Name "game-code-stubs" -Arguments @(
+            $gameRoot, "-m", "dotnet", "--dotnet-assembly", "Assembly-CSharp",
+            "--dotnet-to-files", "--dotnet-il", "--dotnet-export-dll",
+            "-o", $gameCodeOut, "--log-level", "debug", "--log-output", "both"
           )
 
           $fileList = Get-ChildItem -LiteralPath $root -Recurse -File
@@ -217,6 +239,12 @@ jobs:
           $results.Add("- For IL2CPP, Cpp2IL-generated dummy assemblies contain metadata/stubs; native method bodies are not restored by this pass.")
           $results | Set-Content -LiteralPath (Join-Path $root "UNITYRIFT-RECOVERY-REPORT.md") -Encoding utf8
           $results | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          if ($script:UnityRiftFatalPass) {
+            throw "At least one UnityRift pass failed fatally. Outputs generated so far will still be uploaded."
+          }
+          # Do not leak a partial native exit code (2) into GitHub's pwsh wrapper.
+          $global:LASTEXITCODE = 0
 
       - name: Upload supplemental UnityRift recovery
         if: always()
