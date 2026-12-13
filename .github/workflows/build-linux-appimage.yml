@@ -1,6 +1,11 @@
 name: Build Amanda native Linux AppImages
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/build-linux-appimage.yml"
   workflow_run:
     workflows:
       - "Reconstruct Amanda Unity projects for Linux port"
@@ -12,9 +17,38 @@ permissions:
   contents: write
 
 jobs:
+  resolve-source:
+    name: Select reconstructed Unity projects
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') }}
+    runs-on: ubuntu-latest
+    outputs:
+      run_id: ${{ steps.resolve.outputs.run_id }}
+    steps:
+      - name: Resolve source reconstruction run
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_run" ] && [ -n "$EVENT_SOURCE_RUN_ID" ]; then
+            source_run_id="$EVENT_SOURCE_RUN_ID"
+          else
+            source_run_id="$(gh api "repos/$REPOSITORY/actions/workflows/reconstruct-unity-projects.yml/runs?per_page=20" --jq '.workflow_runs | map(select(.status == "completed" and .conclusion == "success")) | .[0].id')"
+          fi
+          if [ -z "$source_run_id" ] || [ "$source_run_id" = "null" ]; then
+            echo "No successful Unity reconstruction run was found."
+            exit 1
+          fi
+          echo "run_id=$source_run_id" >> "$GITHUB_OUTPUT"
+          echo "Using reconstructed project artifact run: $source_run_id"
+
   check-unity-license:
     name: Check Unity build authorization
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    needs: resolve-source
     runs-on: ubuntu-latest
     outputs:
       available: ${{ steps.check.outputs.available }}
@@ -39,7 +73,7 @@ jobs:
               echo "Configure UNITY_LICENSE, UNITY_EMAIL and UNITY_PASSWORD under Settings > Secrets and variables > Actions."
               echo "Do not paste license files or account credentials into a commit or chat."
               echo ""
-              echo "After adding the secrets, rerun the workflow named 'Reconstruct Amanda Unity projects for Linux port'. Its successful completion will trigger this Linux build workflow."
+              echo "After adding the secrets, rerun this workflow from the Actions tab."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -55,7 +89,8 @@ jobs:
           {
             echo "## Required before Unity can build a native Linux player"
             echo ""
-            echo "For a Unity Personal license, activate Unity Hub once, then add the generated .ulf contents as UNITY_LICENSE. Also add UNITY_EMAIL and UNITY_PASSWORD as repository Actions secrets."
+            echo "For a Unity Personal license, activate Unity Hub once and use the generated .ulf file as the UNITY_LICENSE secret."
+            echo "Also configure UNITY_EMAIL and UNITY_PASSWORD as repository Actions secrets."
             echo "These are private GitHub secrets; their values are not printed in this workflow."
             echo ""
             echo "No Wine or Proton fallback is used."
@@ -63,8 +98,10 @@ jobs:
 
   build-linux:
     name: Build Linux AppImage ${{ matrix.version }}
-    needs: check-unity-license
-    if: ${{ needs.check-unity-license.outputs.available == 'true' && github.event.workflow_run.conclusion == 'success' }}
+    needs:
+      - resolve-source
+      - check-unity-license
+    if: ${{ needs.check-unity-license.outputs.available == 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -91,7 +128,7 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: reconstructed/${{ matrix.project }}
-          run-id: ${{ github.event.workflow_run.id }}
+          run-id: ${{ needs.resolve-source.outputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify reconstructed Unity project structure
@@ -105,6 +142,66 @@ jobs:
           echo "Unity version for ${{ matrix.version }}:"
           cat "$project/ProjectSettings/ProjectVersion.txt"
 
+      - name: Convert H.264/AAC TV clips to Linux-compatible WebM
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          PROJECT_PATH="reconstructed/${{ matrix.project }}" python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          root = Path(os.environ["PROJECT_PATH"]) / "Assets"
+          sources = sorted(root.rglob("*.mp4"))
+          if not sources:
+              raise SystemExit("No MP4 VideoClip assets were found; refusing to assume that the TV video conversion is complete.")
+
+          converted = 0
+          for source in sources:
+              target = source.with_suffix(".webm")
+              source_meta = Path(str(source) + ".meta")
+              target_meta = Path(str(target) + ".meta")
+              if target.exists():
+                  raise SystemExit(f"Refusing to overwrite an existing WebM asset: {target}")
+
+              command = [
+                  "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                  "-i", str(source),
+                  "-map", "0:v:0", "-map", "0:a?",
+                  "-c:v", "libvpx", "-deadline", "good", "-cpu-used", "4",
+                  "-crf", "10", "-b:v", "0", "-pix_fmt", "yuv420p",
+                  "-c:a", "libvorbis", "-q:a", "5",
+                  str(target),
+              ]
+              subprocess.run(command, check=True)
+
+              probe = subprocess.run(
+                  ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name",
+                   "-of", "json", str(target)],
+                  check=True, capture_output=True, text=True,
+              )
+              streams = json.loads(probe.stdout).get("streams", [])
+              video_ok = any(s.get("codec_type") == "video" and s.get("codec_name") == "vp8" for s in streams)
+              audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
+              audio_ok = not audio_streams or any(s.get("codec_name") == "vorbis" for s in audio_streams)
+              if not video_ok or not audio_ok:
+                  raise SystemExit(f"Unexpected WebM codecs after conversion: {target}: {streams}")
+
+              # Keep the original Unity GUID so serialized VideoClip references in scenes remain valid.
+              if source_meta.exists():
+                  source_meta.replace(target_meta)
+              source.unlink()
+              converted += 1
+              print(f"Converted {source.name} -> {target.name}; preserved GUID metadata.")
+
+          if converted == 0:
+              raise SystemExit("No video assets were converted.")
+          print(f"Successfully converted {converted} video assets to WebM VP8/Vorbis.")
+          PY
+
       - name: Build native Linux x86_64 player with Unity
         uses: game-ci/unity-builder@v4
         env:
@@ -113,6 +210,7 @@ jobs:
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
           targetPlatform: StandaloneLinux64
+          unityVersion: auto
           projectPath: reconstructed/${{ matrix.project }}
           buildName: Amanda-${{ matrix.version }}
           buildsPath: build
@@ -146,8 +244,8 @@ jobs:
           appdir="AppDir"
           mkdir -p "$appdir/usr/lib/amanda" "$appdir/usr/share/icons/hicolor/scalable/apps" dist
           cp -a "$build_root/." "$appdir/usr/lib/amanda/"
-
           player_relative="$(realpath --relative-to="$appdir/usr/lib/amanda" "$player")"
+
           printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\ncd "$HERE/usr/lib/amanda"\nexec "$HERE/usr/lib/amanda/%s" "$@"\n' "$player_relative" > "$appdir/AppRun"
           chmod +x "$appdir/AppRun"
 
@@ -176,19 +274,17 @@ jobs:
           cp "$appdir/amanda.svg" "$appdir/usr/share/icons/hicolor/scalable/apps/amanda.svg"
           ln -sf amanda.svg "$appdir/.DirIcon"
 
-          curl -fL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o appimagetool
+          curl -fL --retry 3 "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o appimagetool
           chmod +x appimagetool
           ARCH=x86_64 ./appimagetool --appimage-extract-and-run "$appdir" "dist/Amanda-${{ matrix.version }}-Linux-x86_64.AppImage"
           chmod +x "dist/Amanda-${{ matrix.version }}-Linux-x86_64.AppImage"
           file "dist/Amanda-${{ matrix.version }}-Linux-x86_64.AppImage"
 
-      - name: Upload native Linux AppImage and player
+      - name: Upload native Linux AppImage
         uses: actions/upload-artifact@v4
         with:
           name: Amanda-Linux-AppImage-${{ matrix.version }}
-          path: |
-            dist/*.AppImage
-            build/StandaloneLinux64/
+          path: dist/*.AppImage
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
@@ -196,6 +292,7 @@ jobs:
   publish-linux-release:
     name: Publish five native Linux AppImages
     needs:
+      - resolve-source
       - check-unity-license
       - build-linux
     if: ${{ needs.check-unity-license.outputs.available == 'true' && needs.build-linux.result == 'success' }}
@@ -213,9 +310,9 @@ jobs:
       - name: Publish AppImages in a separate GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: Amanda-Linux-AppImages-${{ github.event.workflow_run.id }}
+          tag_name: Amanda-Linux-AppImages-${{ needs.resolve-source.outputs.run_id }}
           name: Amanda - Linux nativo (AppImage)
-          target_commitish: ${{ github.event.workflow_run.head_sha }}
+          target_commitish: ${{ github.event.repository.default_branch }}
           draft: false
           prerelease: false
           files: release-assets/*.AppImage
