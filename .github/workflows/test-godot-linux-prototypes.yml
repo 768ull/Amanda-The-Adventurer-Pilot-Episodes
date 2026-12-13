@@ -30,7 +30,7 @@ jobs:
       - name: Install virtual display and input automation
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xdotool scrot libgl1-mesa-dri libglx-mesa0
+          sudo apt-get install -y xvfb xdotool scrot imagemagick libgl1-mesa-dri libglx-mesa0
 
       - name: Download and extract the individual Linux prototype
         env:
@@ -103,12 +103,28 @@ jobs:
             sleep 3
             scrot "$OUT/$VERSION-01-start-menu.png"
 
-            # The start button is centered in the 1280x720 title screen.
-            xdotool mousemove --window "$WINDOW" 640 400 click --clearmodifiers 1
+            # Click the actual center of the start button in the 1280x720 window.
+            xdotool mousemove --sync 640 405 click --clearmodifiers 1
             sleep 3
             scrot "$OUT/$VERSION-02-exploration.png"
+            DIFF="$(compare -metric AE "$OUT/$VERSION-01-start-menu.png" "$OUT/$VERSION-02-exploration.png" null: 2>&1 || true)"
+            PIXELS="${DIFF%% *}"
+            if ! [[ "$PIXELS" =~ ^[0-9]+$ ]] || [ "$PIXELS" -lt 5000 ]; then
+              echo "Mouse click did not leave the title screen; trying keyboard focus as a fallback."
+              xdotool key Tab
+              xdotool key Tab
+              xdotool key Return
+              sleep 3
+              scrot "$OUT/$VERSION-02-exploration.png"
+              DIFF="$(compare -metric AE "$OUT/$VERSION-01-start-menu.png" "$OUT/$VERSION-02-exploration.png" null: 2>&1 || true)"
+              PIXELS="${DIFF%% *}"
+            fi
+            if ! [[ "$PIXELS" =~ ^[0-9]+$ ]] || [ "$PIXELS" -lt 5000 ]; then
+              echo "The prototype did not leave the title menu after mouse/keyboard activation."
+              exit 1
+            fi
 
-            # Walk toward the television stand, then press E to interact.
+            # Move toward the television stand, then press E to interact.
             xdotool keydown w
             sleep 2.8
             xdotool keyup w
@@ -117,10 +133,23 @@ jobs:
             sleep 2.5
             scrot "$OUT/$VERSION-03-tv-interaction.png"
 
-            # Close the library with Escape; this also checks keyboard response.
+            # Escape should close the TV/library panel and return to gameplay.
             xdotool key Escape
             sleep 1.5
             scrot "$OUT/$VERSION-04-after-escape.png"
+
+            LIBRARY_DIFF="$(compare -metric AE "$OUT/$VERSION-02-exploration.png" "$OUT/$VERSION-03-tv-interaction.png" null: 2>&1 || true)"
+            RETURN_DIFF="$(compare -metric AE "$OUT/$VERSION-03-tv-interaction.png" "$OUT/$VERSION-04-after-escape.png" null: 2>&1 || true)"
+            LIBRARY_PIXELS="${LIBRARY_DIFF%% *}"
+            RETURN_PIXELS="${RETURN_DIFF%% *}"
+            if ! [[ "$LIBRARY_PIXELS" =~ ^[0-9]+$ ]] || [ "$LIBRARY_PIXELS" -lt 5000 ]; then
+              echo "TV interaction did not visibly change the gameplay screen."
+              exit 1
+            fi
+            if ! [[ "$RETURN_PIXELS" =~ ^[0-9]+$ ]] || [ "$RETURN_PIXELS" -lt 5000 ]; then
+              echo "Escape did not visibly close the TV/library screen."
+              exit 1
+            fi
 
             if ! kill -0 "$GAME_PID" 2>/dev/null; then
               echo "Amanda $VERSION stopped unexpectedly during interaction."
