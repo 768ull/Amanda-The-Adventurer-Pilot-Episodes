@@ -1,12 +1,6 @@
 name: Build Amanda Windows EXE installers
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "windows/**"
-      - ".github/workflows/build-windows-exe.yml"
   workflow_dispatch:
 
 permissions:
