@@ -1,33 +1,29 @@
-#ifndef AppVersion
-  #define AppVersion "1.0"
-#endif
 #ifndef PayloadDir
-  #error PayloadDir must be supplied to the compiler
+  #error PayloadDir must be supplied
 #endif
 #ifndef OutputDir
   #define OutputDir "output"
 #endif
-
-#define AppName "Amanda - Pilot Episodes " + AppVersion
+#define AppName "Amanda The Adventure: Pilot Episode Collections"
 
 [Setup]
-AppId=Amanda-Pilot-Episodes-{#AppVersion}
+AppId=Amanda-The-Adventure-Pilot-Episode-Collections
 AppName={#AppName}
-AppVersion={#AppVersion}
+AppVersion=1.0.0
 AppPublisher=768ull
-DefaultDirName={localappdata}\Programs\Amanda Pilot Episodes\{#AppVersion}
+DefaultDirName={autopf}\Amanda The Adventure Pilot Episode Collections
 DefaultGroupName={#AppName}
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
 ArchitecturesInstallIn64BitMode=x64
 OutputDir={#OutputDir}
-OutputBaseFilename=Amanda-{#AppVersion}-Windows-Setup
+OutputBaseFilename=Amanda-The-Adventure-Pilot-Episode-Collections-Setup
+SetupIconFile=launcher\Assets\Amanda.ico
+UninstallDisplayIcon={app}\AmandaLauncher.exe
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-UninstallDisplayIcon={app}\AmandaLauncher.exe
 SetupLogging=yes
-CloseApplications=yes
-RestartApplications=no
+DisableProgramGroupPage=yes
 
 [Languages]
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
@@ -36,12 +32,15 @@ Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortugue
 Name: "desktopicon"; Description: "Criar atalho na área de trabalho"; GroupDescription: "Atalhos:"; Flags: checkedonce
 
 [Files]
-Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PayloadDir}\Games\*"; DestDir: "{app}\Games"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "launcher\publish\AmandaLauncher.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "launcher\Assets\Amanda.ico"; DestDir: "{app}\Assets"; Flags: ignoreversion
+Source: "launcher\Assets\Amanda.png"; DestDir: "{app}\Assets"; Flags: ignoreversion
+Source: "launcher\Assets\TV-Static.png"; DestDir: "{app}\Assets"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\AmandaLauncher.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\AmandaLauncher.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\AmandaLauncher.exe"; Description: "Abrir o menu do jogo"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\AmandaLauncher.exe"; Description: "Abrir Pilot Episode Collections"; Flags: postinstall nowait skipifsilent
