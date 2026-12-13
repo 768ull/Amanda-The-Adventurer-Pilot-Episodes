@@ -5,14 +5,15 @@
   #define OutputDir "output"
 #endif
 #define AppName "Amanda The Adventure: Pilot Episode Collections"
+#define ShortcutName "Amanda The Adventure Pilot Episode Collections"
 
 [Setup]
 AppId=Amanda-The-Adventure-Pilot-Episode-Collections
 AppName={#AppName}
-AppVersion=1.0.0
+AppVersion=1.0.1
 AppPublisher=768ull
 DefaultDirName={autopf}\Amanda The Adventure Pilot Episode Collections
-DefaultGroupName={#AppName}
+DefaultGroupName={#ShortcutName}
 PrivilegesRequired=admin
 ArchitecturesInstallIn64BitMode=x64
 OutputDir={#OutputDir}
@@ -39,8 +40,8 @@ Source: "launcher\Assets\Amanda.png"; DestDir: "{app}\Assets"; Flags: ignorevers
 Source: "launcher\Assets\TV-Static.png"; DestDir: "{app}\Assets"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\AmandaLauncher.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\AmandaLauncher.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\{#ShortcutName}"; Filename: "{app}\AmandaLauncher.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\{#ShortcutName}"; Filename: "{app}\AmandaLauncher.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\AmandaLauncher.exe"; Description: "Abrir Pilot Episode Collections"; Flags: postinstall nowait skipifsilent
