@@ -371,6 +371,17 @@ func _close_library() -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
+func _input(event: InputEvent) -> void:
+	# Accessible keyboard activation for the title-screen Start action.
+	# This also allows reliable operation in keyboard-only environments.
+	if game_started or title_overlay == null or not title_overlay.visible:
+		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_ENTER or event.keycode == KEY_KP_ENTER or event.keycode == KEY_SPACE:
+			_start_game()
+			get_viewport().set_input_as_handled()
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE and library_panel.visible:
 		_close_library()
