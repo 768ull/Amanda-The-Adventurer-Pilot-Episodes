@@ -170,3 +170,65 @@ jobs:
           if-no-files-found: warn
           compression-level: 0
           retention-days: 30
+
+      - name: Upload reconstructed project Amanda v1
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Unity-Amanda-v1
+          path: reconstructed-projects/Amanda-v1/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Upload reconstructed project Amanda v1.1
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Unity-Amanda-v1.1
+          path: reconstructed-projects/Amanda-v1.1/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Upload reconstructed project Amanda v1.2
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Unity-Amanda-v1.2
+          path: reconstructed-projects/Amanda-v1.2/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Upload reconstructed project Amanda v1.3
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Unity-Amanda-v1.3
+          path: reconstructed-projects/Amanda-v1.3/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Upload reconstructed project Amanda v1.4.2
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Unity-Amanda-v1.4.2
+          path: reconstructed-projects/Amanda-v1.4.2/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Upload reconstruction report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Unity-Reconstruction-Report
+          path: |
+            reconstructed-projects/RECONSTRUCTION-REPORT.md
+            linux-reconstruction-logs/assetripper.log
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 30
