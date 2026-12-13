@@ -1,0 +1,73 @@
+name: Inspect original Amanda Windows artwork
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/inspect-original-art.yml"
+      - "windows/tools/extract_tv_candidates.py"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect-art:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Download and extract the five original game archives
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $headers = @{ "User-Agent" = "Amanda-Original-Art-Inspector" }
+          $release = Invoke-RestMethod "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/Amanda" -Headers $headers
+          $items = @(
+            @{v="v1"; n="Amanda.v1.zip"},
+            @{v="v1.1"; n="Amanda.v1.1.zip"},
+            @{v="v1.2"; n="Amanda.v1.2.zip"},
+            @{v="v1.3"; n="Amanda.V1.3.zip"},
+            @{v="v1.4.2"; n="Amanda.V1.4.2.zip"}
+          )
+          New-Item -ItemType Directory "payload/Games","review/icons" -Force | Out-Null
+          Add-Type -AssemblyName System.Drawing
+          foreach ($item in $items) {
+            $asset = $release.assets | Where-Object name -eq $item.n | Select-Object -First 1
+            if (!$asset) { throw "Original release archive missing: $($item.n)" }
+            $zip = Join-Path $env:RUNNER_TEMP $item.n
+            Invoke-WebRequest $asset.browser_download_url -OutFile $zip
+            $dest = "payload/Games/$($item.v)"
+            New-Item -ItemType Directory $dest -Force | Out-Null
+            Expand-Archive $zip $dest -Force
+            $exe = Get-ChildItem $dest -Recurse -File -Filter "Amanda The Adventurer.exe" | Select-Object -First 1
+            if (!$exe) { throw "Original game executable missing: $($item.v)" }
+            $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe.FullName)
+            if (!$icon) { throw "Could not extract embedded executable icon: $($item.v)" }
+            $icoPath = "review/icons/Amanda-$($item.v).ico"
+            $pngPath = "review/icons/Amanda-$($item.v).png"
+            $stream = [IO.File]::Create($icoPath)
+            try { $icon.Save($stream) } finally { $stream.Dispose() }
+            $bitmap = $icon.ToBitmap()
+            try { $bitmap.Save($pngPath,[Drawing.Imaging.ImageFormat]::Png) } finally { $bitmap.Dispose(); $icon.Dispose() }
+            Write-Host "Extracted original icon for $($item.v): $($exe.FullName)"
+          }
+          Get-FileHash review/icons/* | Format-Table -AutoSize | Out-String | Set-Content review/icons/SHA256.txt
+      - name: Extract and rank original Unity textures for visual confirmation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install --disable-pip-version-check UnityPy Pillow
+          python windows/tools/extract_tv_candidates.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-original-icons-and-TV-frame-candidates
+          path: |
+            review/icons/
+            review/TV-contact-sheet-*.jpg
+            review/tv-candidates/
+            review/TV-candidate-index.json
+            review/TV-extraction-report.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
