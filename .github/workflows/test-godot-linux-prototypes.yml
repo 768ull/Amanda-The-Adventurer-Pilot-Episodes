@@ -1,6 +1,10 @@
 name: Test Amanda Godot Linux prototypes in Ubuntu VMs
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/test-godot-linux-prototypes.yml"
   workflow_dispatch:
 
 permissions:
