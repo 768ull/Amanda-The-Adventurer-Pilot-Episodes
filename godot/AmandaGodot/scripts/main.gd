@@ -10,7 +10,7 @@ const VIDEO_EXTENSIONS: Array[String] = ["ogv", "webm", "mp4", "mkv"]
 
 var player: CharacterBody3D
 var audio_player: AudioStreamPlayer
-var version_ids: Array[String] = ALL_VERSION_IDS.duplicate()
+var version_ids: Array[String] = ["v1", "v1.1", "v1.2", "v1.3", "v1.4.2"]
 var selected_version: String = "v1"
 
 var ui_layer: CanvasLayer
@@ -49,7 +49,7 @@ func _load_version_configuration() -> void:
 		return
 
 	var configured: Variant = parsed.get("versions", [])
-	if not configured is Array:
+	if typeof(configured) != TYPE_ARRAY:
 		push_warning("build_versions.json does not contain a versions array; using all recovered versions.")
 		return
 
