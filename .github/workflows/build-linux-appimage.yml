@@ -16,6 +16,10 @@ permissions:
   actions: read
   contents: write
 
+concurrency:
+  group: amanda-linux-appimage-build
+  cancel-in-progress: true
+
 jobs:
   resolve-source:
     name: Select reconstructed Unity projects
@@ -108,19 +112,19 @@ jobs:
       matrix:
         include:
           - version: v1
-            project: Amanda-v1
+            project: Amanda-v1/ExportedProject
             artifact: Amanda-Unity-Amanda-v1
           - version: v1.1
-            project: Amanda-v1.1
+            project: Amanda-v1.1/ExportedProject
             artifact: Amanda-Unity-Amanda-v1.1
           - version: v1.2
-            project: Amanda-v1.2
+            project: Amanda-v1.2/ExportedProject
             artifact: Amanda-Unity-Amanda-v1.2
           - version: v1.3
-            project: Amanda-v1.3
+            project: Amanda-v1.3/ExportedProject
             artifact: Amanda-Unity-Amanda-v1.3
           - version: v1.4.2
-            project: Amanda-v1.4.2
+            project: Amanda-v1.4.2/ExportedProject
             artifact: Amanda-Unity-Amanda-v1.4.2
     steps:
       - name: Download reconstructed Unity project
