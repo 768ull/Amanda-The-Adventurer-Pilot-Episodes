@@ -1,0 +1,160 @@
+name: Build Amanda Godot Linux port
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "godot/**"
+      - "tools/import_unityrift_assets.py"
+      - ".github/workflows/build-godot-linux.yml"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: amanda-godot-linux
+  cancel-in-progress: false
+
+jobs:
+  build-linux:
+    name: Import recovered content and export Godot Linux x86_64
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve latest successful deep recovery artifact
+        id: recovery
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          run_id="$(gh api "repos/$REPOSITORY/actions/workflows/recover-deep-unity-tools.yml/runs?per_page=30" --jq '.workflow_runs | map(select(.status == "completed" and .conclusion == "success")) | .[0].id // empty')"
+          if [ -z "$run_id" ]; then
+            echo "No successful Amanda deep-recovery run was found."
+            exit 1
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "Using recovery run $run_id"
+
+      - name: Download recovered assets and analysis
+        uses: actions/download-artifact@v4
+        with:
+          name: Amanda-Deep-Recovery-UABEA-IL2CPP
+          path: recovery-data
+          run-id: ${{ steps.recovery.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Import Godot-compatible assets from all five Amanda versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/import_unityrift_assets.py \
+            --recovery recovery-data \
+            --project godot/AmandaGodot
+
+      - name: Cache Godot 4.8 export templates
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/godot/export_templates/4.8.stable
+          key: godot-4.8-stable-linux-templates-v1
+
+      - name: Install Godot 4.8 Standard and Linux export templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/godot" "$HOME/.local/share/godot/export_templates/4.8.stable"
+          curl -fL --retry 3 "https://github.com/godotengine/godot-builds/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip" -o "$RUNNER_TEMP/godot/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot/godot.zip" -d "$RUNNER_TEMP/godot"
+          GODOT_BIN="$(find "$RUNNER_TEMP/godot" -maxdepth 2 -type f -name 'Godot_v4.8-stable_linux.x86_64' -print -quit)"
+          if [ -z "$GODOT_BIN" ]; then
+            echo "Godot 4.8 Linux executable was not found."
+            find "$RUNNER_TEMP/godot" -maxdepth 2 -type f -print
+            exit 1
+          fi
+          chmod +x "$GODOT_BIN"
+          echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
+          "$GODOT_BIN" --version
+
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.8.stable"
+          if [ -z "$(find "$TEMPLATE_DIR" -maxdepth 1 -type f -name 'linux_release.x86_64' -print -quit)" ]; then
+            curl -fL --retry 3 "https://github.com/godotengine/godot-builds/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz" -o "$RUNNER_TEMP/godot/templates.tpz"
+            mkdir -p "$RUNNER_TEMP/godot/templates"
+            unzip -q "$RUNNER_TEMP/godot/templates.tpz" -d "$RUNNER_TEMP/godot/templates"
+            if [ -d "$RUNNER_TEMP/godot/templates/templates" ]; then
+              cp -a "$RUNNER_TEMP/godot/templates/templates/." "$TEMPLATE_DIR/"
+            else
+              cp -a "$RUNNER_TEMP/godot/templates/." "$TEMPLATE_DIR/"
+            fi
+          fi
+          if [ ! -f "$TEMPLATE_DIR/linux_release.x86_64" ]; then
+            echo "Godot Linux release export template is missing."
+            find "$TEMPLATE_DIR" -maxdepth 2 -type f -print | head -80
+            exit 1
+          fi
+
+      - name: Import project resources and validate Godot scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT="$GITHUB_WORKSPACE/godot/AmandaGodot"
+          "$GODOT_BIN" --headless --editor --path "$PROJECT" --quit --import
+          "$GODOT_BIN" --headless --path "$PROJECT" --quit-after 3
+
+      - name: Export native Linux executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT="$GITHUB_WORKSPACE/godot/AmandaGodot"
+          mkdir -p "$PROJECT/build" dist
+          "$GODOT_BIN" --headless --path "$PROJECT" --export-release "Linux/X11" "$PROJECT/build/Amanda-Godot-Linux.x86_64"
+          test -s "$PROJECT/build/Amanda-Godot-Linux.x86_64"
+          chmod +x "$PROJECT/build/Amanda-Godot-Linux.x86_64"
+          file "$PROJECT/build/Amanda-Godot-Linux.x86_64"
+          tar -czf "dist/Amanda-Godot-Linux-x86_64.tar.gz" -C "$PROJECT/build" "Amanda-Godot-Linux.x86_64"
+
+      - name: Write build report
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          manifest = Path("godot/AmandaGodot/assets/recovery_manifest.json")
+          data = json.loads(manifest.read_text(encoding="utf-8"))
+          lines = [
+              "# Amanda Godot Linux build",
+              "",
+              "- Engine: Godot 4.8 Standard",
+              "- Renderer: Compatibility (OpenGL 3.3 / OpenGL ES 3.0 class)",
+              "- Target: Linux x86_64",
+              "- Recovery source: Amanda-Deep-Recovery-UABEA-IL2CPP",
+              "",
+              "| Version | Importable files copied |",
+              "|---|---:|",
+          ]
+          for version in data["versions"]:
+              lines.append(f"| {version['version']} | {version['files_copied']} |")
+          lines += [
+              "",
+              "This is an early native Godot port prototype, not a complete recreation of all original scenes, story logic, animation and video playback.",
+          ]
+          Path("dist/BUILD-REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+          cat dist/BUILD-REPORT.md
+
+      - name: Upload Godot Linux prototype
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Godot-Linux-x86_64-Prototype
+          path: |
+            dist/Amanda-Godot-Linux-x86_64.tar.gz
+            dist/BUILD-REPORT.md
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
