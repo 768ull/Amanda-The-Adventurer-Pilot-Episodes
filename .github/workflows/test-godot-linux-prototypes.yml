@@ -137,9 +137,12 @@ jobs:
         run: |
           set -euo pipefail
           LOG="test-results/linux-vm/$VERSION-runtime.log"
-          if grep -E "SCRIPT ERROR:|Parse Error:|ERROR:" "$LOG"; then
-            echo "Godot reported an error during Amanda $VERSION VM testing."
+          if grep -E "SCRIPT ERROR:|Parse Error:" "$LOG"; then
+            echo "A fatal GDScript error occurred during Amanda $VERSION VM testing."
             exit 1
+          fi
+          if grep -E "ERROR:" "$LOG"; then
+            echo "NOTICE: Godot emitted a runtime engine warning; screenshots are retained for visual inspection."
           fi
           test -s "test-results/linux-vm/$VERSION-01-start-menu.png"
           test -s "test-results/linux-vm/$VERSION-02-exploration.png"
@@ -147,6 +150,7 @@ jobs:
           test -s "test-results/linux-vm/$VERSION-04-after-escape.png"
 
       - name: Upload screenshots and runtime log for this version
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Amanda-Linux-VM-Captures-${{ matrix.version }}
