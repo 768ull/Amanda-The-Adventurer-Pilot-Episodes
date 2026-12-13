@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - ".github/workflows/build-linux-appimage.yml"
+  workflow_dispatch:
   workflow_run:
     workflows:
       - "Reconstruct Amanda Unity projects for Linux port"
@@ -65,7 +66,12 @@ jobs:
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         run: |
-          if [ -n "$UNITY_LICENSE" ] && [ -n "$UNITY_EMAIL" ] && [ -n "$UNITY_PASSWORD" ]; then
+          missing=()
+          [ -n "$UNITY_LICENSE" ] || missing+=("UNITY_LICENSE")
+          [ -n "$UNITY_EMAIL" ] || missing+=("UNITY_EMAIL")
+          [ -n "$UNITY_PASSWORD" ] || missing+=("UNITY_PASSWORD")
+
+          if [ "${#missing[@]}" -eq 0 ]; then
             echo "available=true" >> "$GITHUB_OUTPUT"
             echo "Unity license credentials are configured."
           else
@@ -73,11 +79,13 @@ jobs:
             {
               echo "## Native Linux build is waiting for Unity activation"
               echo ""
-              echo "The five reconstructed Unity projects are available, but one or more required repository Actions secrets are missing."
-              echo "Configure UNITY_LICENSE, UNITY_EMAIL and UNITY_PASSWORD under Settings > Secrets and variables > Actions."
+              echo "Missing repository Actions secrets:"
+              for name in "${missing[@]}"; do echo "- `$name`"; done
+              echo ""
+              echo "Configure the missing values under Settings > Secrets and variables > Actions."
               echo "Do not paste license files or account credentials into a commit or chat."
               echo ""
-              echo "After adding the secrets, rerun this workflow from the Actions tab."
+              echo "After adding the secrets, start this workflow again using Actions > Build Amanda native Linux AppImages > Run workflow."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
