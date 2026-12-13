@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/inspect-original-art.yml"
       - "windows/tools/extract_tv_candidates.py"
+      - "windows/tools/inspect_original_audio.py"
   workflow_dispatch:
 permissions:
   contents: read
@@ -59,6 +60,11 @@ jobs:
           $ErrorActionPreference = "Stop"
           python -m pip install --disable-pip-version-check UnityPy Pillow
           python windows/tools/extract_tv_candidates.py
+      - name: Inspect and extract original game audio clips
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python windows/tools/inspect_original_audio.py
       - name: Extract original blue-screen video clips and preview their frames
         shell: pwsh
         run: |
@@ -78,6 +84,7 @@ jobs:
             review/Unity-named-TV-video-objects.json
             review/loose-media-and-named-files.json
             review/BlueScreen-videos/
+            review/audio/
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
