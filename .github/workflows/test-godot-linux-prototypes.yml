@@ -30,7 +30,7 @@ jobs:
       - name: Install virtual display and input automation
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xdotool scrot imagemagick libgl1-mesa-dri libglx-mesa0
+          sudo apt-get install -y xvfb openbox xdotool scrot imagemagick libgl1-mesa-dri libglx-mesa0
 
       - name: Download and extract the individual Linux prototype
         env:
@@ -73,11 +73,17 @@ jobs:
             OUT="$3"
             VERSION="$4"
 
-            "$BIN" >"$LOG" 2>&1 &
+            openbox --sm-disable >"$OUT/$VERSION-openbox.log" 2>&1 &
+            WM_PID=$!
+            sleep 2
+
+            "$BIN" --fullscreen >"$LOG" 2>&1 &
             GAME_PID=$!
             cleanup() {
               kill "$GAME_PID" 2>/dev/null || true
               wait "$GAME_PID" 2>/dev/null || true
+              kill "$WM_PID" 2>/dev/null || true
+              wait "$WM_PID" 2>/dev/null || true
             }
             trap cleanup EXIT
 
@@ -99,21 +105,21 @@ jobs:
               exit 1
             fi
 
+            xdotool windowactivate --sync "$WINDOW"
             xdotool windowfocus --sync "$WINDOW"
             sleep 3
             scrot "$OUT/$VERSION-01-start-menu.png"
 
-            # Click the actual center of the start button in the 1280x720 window.
+            # Click the center of the start button on the fullscreen 1280x720 desktop.
             xdotool mousemove --sync 640 405 click --clearmodifiers 1
             sleep 3
             scrot "$OUT/$VERSION-02-exploration.png"
             DIFF="$(compare -metric AE "$OUT/$VERSION-01-start-menu.png" "$OUT/$VERSION-02-exploration.png" null: 2>&1 || true)"
             PIXELS="${DIFF%% *}"
             if ! [[ "$PIXELS" =~ ^[0-9]+$ ]] || [ "$PIXELS" -lt 5000 ]; then
-              echo "Mouse click did not leave the title screen; trying keyboard focus as a fallback."
-              xdotool key Tab
-              xdotool key Tab
-              xdotool key Return
+              echo "Mouse click did not leave the title screen; trying the new Enter/Space start shortcut."
+              xdotool windowactivate --sync "$WINDOW"
+              xdotool key --clearmodifiers space
               sleep 3
               scrot "$OUT/$VERSION-02-exploration.png"
               DIFF="$(compare -metric AE "$OUT/$VERSION-01-start-menu.png" "$OUT/$VERSION-02-exploration.png" null: 2>&1 || true)"
