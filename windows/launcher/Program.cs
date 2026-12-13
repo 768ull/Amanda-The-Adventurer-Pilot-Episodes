@@ -33,6 +33,8 @@ internal sealed class Menu : Form
     private int selected;
     private bool musicEnabled = true;
     private Rectangle musicButton;
+    private Point lastMousePosition = new(-1000, -1000);
+    private bool mouseSelectionEnabled = true;
     private Process? gameProcess;
     private DateTime gameStartedAt;
     private string? launchedVersion;
@@ -333,12 +335,14 @@ internal sealed class Menu : Form
         else if (e.KeyCode == Keys.Left || e.KeyCode == Keys.A ||
                  e.KeyCode == Keys.Up)
         {
+            mouseSelectionEnabled = false;
             selected = (selected + versions.Length - 1) % versions.Length;
             SaveSettings();
         }
         else if (e.KeyCode == Keys.Right || e.KeyCode == Keys.D ||
                  e.KeyCode == Keys.Down)
         {
+            mouseSelectionEnabled = false;
             selected = (selected + 1) % versions.Length;
             SaveSettings();
         }
@@ -352,6 +356,7 @@ internal sealed class Menu : Form
         }
         else if ((int)e.KeyCode >= (int)Keys.D1 && (int)e.KeyCode <= (int)Keys.D5)
         {
+            mouseSelectionEnabled = false;
             selected = (int)e.KeyCode - (int)Keys.D1;
             SaveSettings();
             Launch();
@@ -365,11 +370,32 @@ internal sealed class Menu : Form
         e.Handled = true;
     }
 
-    // Hover only changes the cursor. A saved selection can only change after a click or key press.
+    // Real pointer movement may select a card. Keyboard selection temporarily
+    // takes priority so a stale pointer over v1.2 cannot overwrite the chosen version.
     private void HandleMouseMove(object? sender, MouseEventArgs e)
     {
+        bool moved = Math.Abs(e.X - lastMousePosition.X) > 2 ||
+                     Math.Abs(e.Y - lastMousePosition.Y) > 2;
+        lastMousePosition = e.Location;
+        if (moved)
+            mouseSelectionEnabled = true;
+
         bool clickable = musicButton.Contains(e.Location) || cards.Any(card => card.Contains(e.Location));
         Cursor = clickable ? Cursors.Hand : Cursors.Default;
+
+        if (!mouseSelectionEnabled || musicButton.Contains(e.Location))
+            return;
+
+        for (int i = 0; i < cards.Count; i++)
+        {
+            if (cards[i].Contains(e.Location) && selected != i)
+            {
+                selected = i;
+                SaveSettings();
+                Invalidate();
+                break;
+            }
+        }
     }
 
     private void HandleMouse(object? sender, MouseEventArgs e)
