@@ -577,7 +577,8 @@ internal sealed class Menu : Form
                         : "O processo fechou poucos segundos depois de iniciar.";
                     MessageBox.Show(
                         $"Amanda {version} foi encerrado.\n\n{detail}\n\n" +
-                        $"O menu permaneceu aberto e registrou o problema em:\n{logPath}\n\n" +
+                        $"O menu permaneceu aberto e registrou o problema em:\n{logPath}\n" +
+                        (playerLog != null ? $"Player.log do Unity: {playerLog}\n\n" : "\n") +
                         "O launcher não altera os arquivos originais do jogo.",
                         Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
