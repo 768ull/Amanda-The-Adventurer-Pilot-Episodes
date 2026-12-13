@@ -28,6 +28,7 @@ jobs:
         with:
           dotnet-version: |
             6.0.x
+            8.0.x
             10.0.x
 
       - name: Install MSBuild
@@ -95,6 +96,28 @@ jobs:
             Write-Host "Il2CppInspector ready: $($inspector.FullName)"
           } else { Write-Warning "Il2CppInspector CLI executable not found." }
 
+      - name: Install UnityRift CLI and ILSpy decompiler
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "tools/UnityRift","tools/ilspycmd" | Out-Null
+
+          $unityRiftZip = Join-Path $env:RUNNER_TEMP "UnityRift.cli-0.24.0.zip"
+          $unityRiftDir = Join-Path $PWD.Path "tools/UnityRift"
+          Invoke-WebRequest -Uri "https://github.com/Diphome/UnityRift/releases/download/v0.24.0/UnityRift.cli-0.24.0.zip" -OutFile $unityRiftZip -Headers @{ "User-Agent" = "Amanda-Deep-Recovery" }
+          Expand-Archive -LiteralPath $unityRiftZip -DestinationPath $unityRiftDir -Force
+          $unityRiftCli = Get-ChildItem -LiteralPath $unityRiftDir -Recurse -File -Filter "UnityRiftCLI.dll" | Select-Object -First 1
+          if (-not $unityRiftCli) { throw "UnityRiftCLI.dll was not found in the official release archive." }
+          "UNITYRIFT_CLI=$($unityRiftCli.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "UnityRift CLI ready: $($unityRiftCli.FullName)"
+
+          dotnet tool install ilspycmd --tool-path "tools/ilspycmd" --version 11.3.0.10298
+          if ($LASTEXITCODE -ne 0) { throw "Could not install ILSpy command-line decompiler." }
+          $ilspyExe = Join-Path $PWD.Path "tools/ilspycmd/ilspycmd.exe"
+          if (-not (Test-Path -LiteralPath $ilspyExe)) { throw "ilspycmd.exe was not found after installation." }
+          "ILSPY_EXE=$ilspyExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $ilspyExe --version
+
       - name: Recover data from all five original Amanda builds
         shell: pwsh
         run: |
@@ -159,6 +182,120 @@ jobs:
                 }
               }
               $report.Add("- Original managed assemblies preserved: $($managedFiles.Count)")
+
+              # Parse the actual Unity SerializedFiles (.assets/.ress) and export both
+              # raw object payloads and supported editable media using UnityRift.
+              $unityRiftOut = Join-Path $root "UnityRift"
+              $unityRiftLogs = Join-Path $unityRiftOut "logs"
+              New-Item -ItemType Directory -Force -Path $unityRiftLogs | Out-Null
+              $unityRiftPasses = [System.Collections.Generic.List[string]]::new()
+
+              function Invoke-AmandaUnityRiftPass {
+                param(
+                  [Parameter(Mandatory=$true)][string]$Name,
+                  [Parameter(Mandatory=$true)][string[]]$Arguments
+                )
+                $logPath = Join-Path $unityRiftLogs "$Name.log"
+                $summaryPath = Join-Path $unityRiftOut "$Name-summary.json"
+                if ($Arguments -notcontains "--summary-json") {
+                  $Arguments += @("--summary-json", $summaryPath)
+                }
+                Write-Host "===== UnityRift deep pass: $Name ====="
+                try {
+                  & dotnet $env:UNITYRIFT_CLI @Arguments 2>&1 | Tee-Object -FilePath $logPath
+                  $code = $LASTEXITCODE
+                } catch {
+                  $_ | Out-String | Set-Content -LiteralPath $logPath -Encoding utf8
+                  $code = 99
+                }
+
+                $totalsText = "summary unavailable"
+                if (Test-Path -LiteralPath $summaryPath) {
+                  try {
+                    $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+                    $totals = $summary.totals
+                    $totalsText = "exported=$($totals.exported), skipped=$($totals.skipped), failed=$($totals.failed)"
+                  } catch {
+                    $totalsText = "summary could not be parsed"
+                  }
+                }
+                if ($code -eq 0) {
+                  $status = "completed"
+                } elseif ($code -eq 2) {
+                  $status = "partial (UnityRift exit 2)"
+                } else {
+                  $status = "FAILED (exit $code)"
+                }
+                $unityRiftPasses.Add("- " + $Name + ": " + $status + "; " + $totalsText)
+                Write-Host "UnityRift pass '$Name' exit code: $code; $totalsText"
+                $global:LASTEXITCODE = 0
+              }
+
+              $unityInventory = Join-Path $unityRiftOut "inventory"
+              New-Item -ItemType Directory -Force -Path $unityInventory | Out-Null
+              Invoke-AmandaUnityRiftPass -Name "serialized-inventory" -Arguments @(
+                $gameRoot, "-m", "info", "-t", "all", "--load-all",
+                "--export-asset-list", "xml", "-o", $unityInventory,
+                "--log-level", "debug", "--log-output", "both"
+              )
+
+              $unityExportedAssets = Join-Path $unityRiftOut "exported-assets"
+              New-Item -ItemType Directory -Force -Path $unityExportedAssets | Out-Null
+              Invoke-AmandaUnityRiftPass -Name "export-assets" -Arguments @(
+                $gameRoot, "-m", "export", "-t", "all", "-g", "containerFull",
+                "-o", $unityExportedAssets, "--image-format", "png", "--audio-format", "wav",
+                "--log-level", "debug", "--log-output", "both"
+              )
+
+              $unityRawAssets = Join-Path $unityRiftOut "raw-assets"
+              New-Item -ItemType Directory -Force -Path $unityRawAssets | Out-Null
+              Invoke-AmandaUnityRiftPass -Name "export-raw" -Arguments @(
+                $gameRoot, "-m", "exportRaw", "-t", "all", "--load-all",
+                "-g", "containerFull", "-o", $unityRawAssets,
+                "--log-level", "debug", "--log-output", "both"
+              )
+
+              $unityMonoDumps = Join-Path $unityRiftOut "monobehaviour-dumps"
+              New-Item -ItemType Directory -Force -Path $unityMonoDumps | Out-Null
+              Invoke-AmandaUnityRiftPass -Name "monobehaviour-dump" -Arguments @(
+                $gameRoot, "-m", "dump", "-t", "monoBehaviour", "--il2cpp",
+                "-o", $unityMonoDumps, "--log-level", "debug", "--log-output", "both"
+              )
+
+              $report.Add("- UnityRift actual SerializedFile extraction passes:")
+              foreach ($pass in $unityRiftPasses) { $report.Add("  $pass") }
+
+              # Mono builds contain managed IL. Decompile game/plugin assemblies to
+              # readable C# source; framework and Unity engine reference DLLs are excluded.
+              $decompiledRoot = Join-Path $root "ILSpy-decompiled-source"
+              $decompiledLogs = Join-Path $decompiledRoot "logs"
+              New-Item -ItemType Directory -Force -Path $decompiledLogs | Out-Null
+              $decompiledAssemblies = 0
+              foreach ($dll in (Get-ChildItem -LiteralPath $managedOut -File -Filter "*.dll")) {
+                $assemblyName = $dll.Name -replace "^[^_]+_", ""
+                if ($assemblyName -match "^(UnityEngine|Unity\.|System(\.|$)|mscorlib|netstandard|Mono\.|Microsoft\.)") {
+                  continue
+                }
+                $baseName = [System.IO.Path]::GetFileNameWithoutExtension($assemblyName)
+                $assemblyOut = Join-Path $decompiledRoot $baseName
+                $decompileLog = Join-Path $decompiledLogs "$baseName.log"
+                New-Item -ItemType Directory -Force -Path $assemblyOut | Out-Null
+                try {
+                  & $env:ILSPY_EXE -p -o $assemblyOut --referencepath $managedOut --disable-updatecheck --ignore-decompilation-errors $dll.FullName 2>&1 |
+                    Tee-Object -FilePath $decompileLog
+                  $decompileCode = $LASTEXITCODE
+                  if ($decompileCode -eq 0) {
+                    $decompiledAssemblies++
+                  } else {
+                    Add-Content -LiteralPath $decompileLog -Value ("ILSpy exit code: " + $decompileCode)
+                  }
+                } catch {
+                  $_ | Out-String | Set-Content -LiteralPath $decompileLog -Encoding utf8
+                }
+              }
+              $decompiledSourceCount = @(Get-ChildItem -LiteralPath $decompiledRoot -Recurse -File -Filter "*.cs" -ErrorAction SilentlyContinue).Count
+              $report.Add("- ILSpy successfully processed managed game/plugin assemblies: $decompiledAssemblies")
+              $report.Add("- Decompiled C# source files created: $decompiledSourceCount")
 
               # UABEA CLI supports batch export of AssetBundles. It does not expose
               # direct SerializedFile object export, so .assets/.ress files are inventoried
@@ -278,7 +415,9 @@ jobs:
               $report.Add("")
               $report.Add("## Important interpretation")
               $report.Add("")
-              $report.Add("- UABEA was attempted on candidate AssetBundle and SerializedFile inputs; logs preserve unsupported or corrupt input results.")
+              $report.Add("- UABEA CLI is only used for AssetBundle candidates; it does not export standalone SerializedFiles in this workflow.")
+              $report.Add("- UnityRift performs the actual .assets/.ress SerializedFile parsing above and retains raw object exports, media exports, and pass summaries.")
+              $report.Add("- ILSpy decompiles Mono game/plugin assemblies into best-effort C#; comments, exact source formatting, and some symbol names may not be recoverable.")
               $report.Add("- Cpp2IL, Il2CppDumper and Il2CppInspector require IL2CPP native binaries plus global metadata; they are skipped for Mono builds.")
               $report.Add("- Il2CppInspector 2021.1 is discontinued and is used only as a legacy comparison. Cpp2IL and Il2CppDumper are the preferred IL2CPP passes.")
               $report.Add("- This supplemental output does not overwrite or replace the AssetRipper or UnityRift artifacts.")
