@@ -1,151 +1,213 @@
 name: Build Amanda The Adventure Pilot Episode Collections - Windows
+
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
     paths:
       - "windows/**"
       - ".github/workflows/build-windows-collections.yml"
+
 permissions:
   contents: write
+
 concurrency:
   group: amanda-windows-collection
   cancel-in-progress: false
+
 jobs:
   build:
+    name: Build one combined Windows installer
     runs-on: windows-latest
     timeout-minutes: 180
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - name: Download five original Windows packages without modifying their releases
+
+      - name: Download and extract all five original Windows games
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $release = Invoke-RestMethod "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/Amanda" -Headers @{"User-Agent"="Amanda-Collection"}
+          $headers = @{ "User-Agent" = "Amanda-Pilot-Episode-Collections" }
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/Amanda" -Headers $headers
           $items = @(
-            @{v="v1"; n="Amanda.v1.zip"},
-            @{v="v1.1"; n="Amanda.v1.1.zip"},
-            @{v="v1.2"; n="Amanda.v1.2.zip"},
-            @{v="v1.3"; n="Amanda.V1.3.zip"},
-            @{v="v1.4.2"; n="Amanda.V1.4.2.zip"}
+            @{ version = "v1"; archive = "Amanda.v1.zip" },
+            @{ version = "v1.1"; archive = "Amanda.v1.1.zip" },
+            @{ version = "v1.2"; archive = "Amanda.v1.2.zip" },
+            @{ version = "v1.3"; archive = "Amanda.V1.3.zip" },
+            @{ version = "v1.4.2"; archive = "Amanda.V1.4.2.zip" }
           )
-          New-Item -ItemType Directory "payload/Games","output" -Force | Out-Null
+
+          New-Item -ItemType Directory -Path "payload/Games","output","review/icons","windows/launcher/Assets" -Force | Out-Null
+
           foreach ($item in $items) {
-            $asset = $release.assets | Where-Object name -eq $item.n | Select-Object -First 1
-            if (!$asset) { throw "Missing original release archive: $($item.n)" }
-            $zip = Join-Path $env:RUNNER_TEMP $item.n
-            Invoke-WebRequest $asset.browser_download_url -OutFile $zip
-            $dest = "payload/Games/$($item.v)"
-            New-Item -ItemType Directory $dest -Force | Out-Null
-            Expand-Archive $zip $dest -Force
-            $exe = Get-ChildItem $dest -Recurse -File -Filter "Amanda The Adventurer.exe" | Select-Object -First 1
-            if (!$exe) { throw "Game executable missing for $($item.v)" }
-            $data = Join-Path $exe.DirectoryName ($exe.BaseName + "_Data")
-            if (!(Test-Path $data)) { throw "Unity data directory missing for $($item.v)" }
-            "Verified $($item.v): $($exe.FullName)"
+            $asset = $release.assets | Where-Object { $_.name -ceq $item.archive } | Select-Object -First 1
+            if (-not $asset) {
+              throw "Original release ZIP not found: $($item.archive)"
+            }
+
+            $zipPath = Join-Path $env:RUNNER_TEMP $item.archive
+            $destination = Join-Path "payload/Games" $item.version
+            Write-Host "Downloading original $($item.version): $($item.archive)"
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers $headers
+            New-Item -ItemType Directory -Path $destination -Force | Out-Null
+            Expand-Archive -LiteralPath $zipPath -DestinationPath $destination -Force
+
+            $gameExe = Get-ChildItem -LiteralPath $destination -Recurse -File -Filter "Amanda The Adventurer.exe" | Select-Object -First 1
+            if (-not $gameExe) {
+              throw "Amanda The Adventurer.exe was not found inside $($item.archive)"
+            }
+            $dataDirectory = Join-Path $gameExe.DirectoryName ($gameExe.BaseName + "_Data")
+            if (-not (Test-Path -LiteralPath $dataDirectory)) {
+              throw "Unity _Data folder is missing for $($item.version)"
+            }
+            Write-Host "Verified $($item.version): $($gameExe.FullName)"
           }
-      - name: Extract the original executable icon
+
+      - name: Extract and compare the five original Amanda icons
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           Add-Type -AssemblyName System.Drawing
-          $exe = Get-ChildItem payload/Games/v1 -Recurse -File -Filter "Amanda The Adventurer.exe" | Select-Object -First 1
-          $dir = "windows/launcher/Assets"
-          New-Item -ItemType Directory $dir -Force | Out-Null
-          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe.FullName)
-          if (!$icon) { throw "Could not extract Amanda icon from original game executable." }
-          $stream = [IO.File]::Create("$dir/Amanda.ico")
-          try { $icon.Save($stream) } finally { $stream.Dispose() }
-          $bitmap = $icon.ToBitmap()
-          try { $bitmap.Save("$dir/Amanda.png",[Drawing.Imaging.ImageFormat]::Png) } finally { $bitmap.Dispose(); $icon.Dispose() }
-      - name: Extract the original blue TV static frame from Unity assets
+
+          $versions = @("v1", "v1.1", "v1.2", "v1.3", "v1.4.2")
+          $iconHashes = @()
+
+          foreach ($version in $versions) {
+            $exe = Get-ChildItem -LiteralPath "payload/Games/$version" -Recurse -File -Filter "Amanda The Adventurer.exe" | Select-Object -First 1
+            if (-not $exe) {
+              throw "Cannot extract icon: game executable missing for $version"
+            }
+
+            $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe.FullName)
+            if (-not $icon) {
+              throw "Original Amanda executable icon could not be extracted for $version"
+            }
+
+            $icoPath = "review/icons/Amanda-$version.ico"
+            $pngPath = "review/icons/Amanda-$version.png"
+            $stream = [System.IO.File]::Create($icoPath)
+            try { $icon.Save($stream) } finally { $stream.Dispose() }
+
+            $bitmap = $icon.ToBitmap()
+            try { $bitmap.Save($pngPath, [System.Drawing.Imaging.ImageFormat]::Png) }
+            finally { $bitmap.Dispose(); $icon.Dispose() }
+
+            $iconHashes += (Get-FileHash -LiteralPath $icoPath -Algorithm SHA256).Hash
+          }
+
+          $uniqueHashes = @($iconHashes | Select-Object -Unique)
+          if ($uniqueHashes.Count -ne 1) {
+            throw "The original executable icons differ across versions; refusing to silently substitute one."
+          }
+
+          Copy-Item "review/icons/Amanda-v1.ico" "windows/launcher/Assets/Amanda.ico" -Force
+          Copy-Item "review/icons/Amanda-v1.png" "windows/launcher/Assets/Amanda.png" -Force
+          $iconHashes | Set-Content "review/icons/identical-icon-sha256.txt"
+          Write-Host "All five original executables contain the same Amanda face icon."
+
+      - name: Install Unity extraction and image tools
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          python -m pip install --disable-pip-version-check UnityPy Pillow
-          @'
-          import os, re, sys
-          from pathlib import Path
-          import UnityPy
-          from PIL import Image
-          root = Path("payload/Games/v1")
-          out = Path("windows/launcher/Assets/TV-Static.png")
-          env = UnityPy.load(str(root))
-          candidates = []
-          for obj in env.objects:
-              if obj.type.name != "Texture2D":
-                  continue
-              try:
-                  data = obj.read()
-                  name = str(getattr(data, "name", "") or "")
-                  if not re.search(r"static|noise|snow|television|screen|crt|tv", name, re.I):
-                      continue
-                  image = data.image
-                  if image.width < 128 or image.height < 96:
-                      continue
-                  rgb = image.convert("RGB").resize((48, 32))
-                  pixels = list(rgb.getdata())
-                  blue = sum(1 for r,g,b in pixels if b > r*1.10 and b > 35 and g > 18) / len(pixels)
-                  ratio = image.width / image.height
-                  score = 120 if re.search(r"static|noise|snow", name, re.I) else 70
-                  score += int(blue*100)
-                  if 1.4 <= ratio <= 2.1: score += 25
-                  if image.width >= 512: score += 10
-                  candidates.append((score, name, image.copy(), image.size))
-              except Exception as exc:
-                  print("Texture skipped:", exc)
-          if not candidates:
-              raise SystemExit("No named original TV/static/noise texture found; refusing to substitute generic art.")
-          candidates.sort(key=lambda x:x[0], reverse=True)
-          score,name,image,size = candidates[0]
-          if score < 80:
-              raise SystemExit("No convincing blue static frame found in original game assets.")
-          image.convert("RGB").resize((1920,1080), Image.Resampling.LANCZOS).save(out)
-          Path("windows/launcher/Assets/Artwork-selection-report.txt").write_text(
-              f"Source: original Amanda v1 Unity Texture2D\nTexture: {name}\nDimensions: {size}\nScore: {score}\nCandidates: {len(candidates)}\n",
-              encoding="utf-8")
-          print("Selected original texture:", name, size, "score", score)
-          '@ | Set-Content "$env:RUNNER_TEMP/extract_tv.py" -Encoding utf8
-          python "$env:RUNNER_TEMP/extract_tv.py"
-      - name: Publish fullscreen launcher
-        run: dotnet publish windows/launcher/AmandaLauncher.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o windows/launcher/publish
+          python -m pip install --disable-pip-version-check UnityPy Pillow imageio-ffmpeg
+
+      - name: Extract the authentic blue television static frame
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python windows/tools/prepare_collection_assets.py
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not extract the original LoopingBlueScreen frame."
+          }
+          if (-not (Test-Path "windows/launcher/Assets/TV-Static.png")) {
+            throw "Original TV static frame is missing."
+          }
+
+      - name: Publish the fullscreen Windows launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          dotnet publish windows/launcher/AmandaLauncher.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output windows/launcher/publish
+          if ($LASTEXITCODE -ne 0) {
+            throw "The Windows collection launcher did not compile."
+          }
+          if (-not (Test-Path "windows/launcher/publish/AmandaLauncher.exe")) {
+            throw "The compiled launcher EXE was not created."
+          }
+
       - name: Install Inno Setup
-        run: choco install innosetup --yes --no-progress
-        shell: pwsh
-      - name: Build one combined installer
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          & $iscc "/DPayloadDir=$((Resolve-Path payload).Path)" "/DOutputDir=$((Resolve-Path output).Path)" "windows\AmandaSetup.iss"
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed." }
-          if (!(Test-Path "output/Amanda-The-Adventure-Pilot-Episode-Collections-Setup.exe")) { throw "Installer EXE was not created." }
-      - uses: actions/upload-artifact@v4
+          choco install innosetup --yes --no-progress
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup installation failed."
+          }
+
+      - name: Build and verify the single combined installer EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $compiler = Get-ChildItem -Path "C:\Program Files*\Inno Setup 6\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $compiler) {
+            throw "Inno Setup compiler was not found."
+          }
+
+          $payloadPath = (Resolve-Path "payload").Path
+          $outputPath = (Resolve-Path "output").Path
+          & $compiler.FullName "/DPayloadDir=$payloadPath" "/DOutputDir=$outputPath" "windows\AmandaSetup.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup failed to compile the collection installer."
+          }
+
+          $installer = "output/Amanda-The-Adventure-Pilot-Episode-Collections-Setup.exe"
+          if (-not (Test-Path -LiteralPath $installer)) {
+            throw "The combined collection installer was not created."
+          }
+
+          $file = Get-Item -LiteralPath $installer
+          if ($file.Length -lt 100MB) {
+            throw "The combined installer is unexpectedly small; expected all five game payloads."
+          }
+          Get-FileHash -LiteralPath $installer -Algorithm SHA256 | Format-List | Out-String | Set-Content "output/installer-sha256.txt"
+          Write-Host "Verified combined installer: $($file.Length) bytes"
+
+      - name: Upload the Windows collection installer
+        uses: actions/upload-artifact@v4
         with:
           name: Amanda-The-Adventure-Pilot-Episode-Collections-Windows
           path: |
             output/Amanda-The-Adventure-Pilot-Episode-Collections-Setup.exe
-            windows/launcher/Assets/Artwork-selection-report.txt
+            output/installer-sha256.txt
+            windows/launcher/Assets/Artwork-selection-report.json
+            review/icons/identical-icon-sha256.txt
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
-      - name: Publish collection release without touching original installers
+
+      - name: Publish a separate collection release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: Amanda-Windows-Collections-v1
-          name: Amanda The Adventure: Pilot Episode Collections - Windows
+          name: "Amanda The Adventure: Pilot Episode Collections - Windows"
           target_commitish: main
           draft: false
           prerelease: false
           make_latest: false
           generate_release_notes: false
           body: |
-            Coleção adicional para Windows. Reúne os arquivos originais Amanda v1, v1.1, v1.2, v1.3 e v1.4.2 em um instalador único.
-            Os releases e instaladores separados originais permanecem intactos.
-            Menu seletor em tela cheia; setas e Enter iniciam a versão. F11 alterna para modo janela.
+            Coleção adicional para Windows com um instalador único.
+            Inclui os jogos originais Amanda v1, v1.1, v1.2, v1.3 e v1.4.2.
+            O menu usa o frame autêntico LoopingBlueScreen e o ícone original de Amanda.
+            Os cinco instaladores e releases individuais permanecem intactos.
           files: output/Amanda-The-Adventure-Pilot-Episode-Collections-Setup.exe
           fail_on_unmatched_files: true
           overwrite_files: true
