@@ -80,7 +80,7 @@ jobs:
               echo "## Native Linux build is waiting for Unity activation"
               echo ""
               echo "Missing repository Actions secrets:"
-              for name in "${missing[@]}"; do echo "- `$name`"; done
+              for name in "${missing[@]}"; do printf -- '- %s\\n' "$name"; done
               echo ""
               echo "Configure the missing values under Settings > Secrets and variables > Actions."
               echo "Do not paste license files or account credentials into a commit or chat."
