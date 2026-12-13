@@ -59,6 +59,12 @@ jobs:
           $ErrorActionPreference = "Stop"
           python -m pip install --disable-pip-version-check UnityPy Pillow
           python windows/tools/extract_tv_candidates.py
+      - name: Extract original blue-screen video clips and preview their frames
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install --disable-pip-version-check imageio-ffmpeg
+          python windows/tools/extract_blue_screen_videos.py
       - uses: actions/upload-artifact@v4
         with:
           name: Amanda-original-icons-and-TV-frame-candidates
@@ -71,6 +77,7 @@ jobs:
             review/Unity-object-types.json
             review/Unity-named-TV-video-objects.json
             review/loose-media-and-named-files.json
+            review/BlueScreen-videos/
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
