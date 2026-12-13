@@ -117,7 +117,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          python -m pip install --disable-pip-version-check UnityPy Pillow imageio-ffmpeg
+          python -m pip install --disable-pip-version-check UnityPy Pillow imageio-ffmpeg opencv-python-headless
 
       - name: Extract the authentic blue television static frame
         shell: pwsh
@@ -201,6 +201,9 @@ jobs:
           if (-not (Test-Path (Join-Path $testDirectory "Assets\Amanda.ico"))) {
             throw "The original Amanda icon was not installed."
           }
+          if (-not (Test-Path (Join-Path $testDirectory "Assets\Menu-Music.wav"))) {
+            throw "The original looping soundtrack was not installed."
+          }
 
           $games = @(Get-ChildItem -LiteralPath (Join-Path $testDirectory "Games") -Recurse -File -Filter "Amanda The Adventurer.exe")
           if ($games.Count -ne 5) {
@@ -242,9 +245,11 @@ jobs:
           make_latest: false
           generate_release_notes: false
           body: |
+            Correção 1.0.2: fundo azul limpo sem textos de OSD, música original em loop e seleção persistente das versões.
             Correção 1.0.1: removidos caracteres inválidos dos nomes internos de pastas e atalhos do Windows.
             Inclui os jogos originais Amanda v1, v1.1, v1.2, v1.3 e v1.4.2 em um instalador único.
-            O menu usa o frame autêntico LoopingBlueScreen e o ícone original de Amanda.
+            O menu usa o frame autêntico LoopingBlueScreen sem o texto PLAY / CH 03 / SLP e o ícone original de Amanda.
+            A música original Daro the Explaro Loop toca em volume médio; M ou o botão na tela liga/desliga.
             Os cinco instaladores e releases individuais permanecem intactos.
           files: output/Amanda-The-Adventure-Pilot-Episode-Collections-Setup.exe
           fail_on_unmatched_files: true
