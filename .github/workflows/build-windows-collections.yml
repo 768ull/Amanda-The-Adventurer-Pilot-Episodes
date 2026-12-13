@@ -210,6 +210,20 @@ jobs:
             throw "Expected 5 installed game executables, found $($games.Count)."
           }
 
+          # Upgrade-in-place smoke test: install the same collection over the
+          # existing files, with Restart Manager requested to close Amanda.
+          $upgrade = Start-Process -FilePath $installer -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/LOGCLOSEAPPLICATIONS", "/DIR=$testDirectory") -Wait -PassThru
+          if ($upgrade.ExitCode -ne 0) {
+            throw "Upgrade-in-place smoke test failed with exit code $($upgrade.ExitCode)."
+          }
+
+          $gamesAfterUpgrade = @(Get-ChildItem -LiteralPath (Join-Path $testDirectory "Games") -Recurse -File -Filter "Amanda The Adventurer.exe")
+          if ($gamesAfterUpgrade.Count -ne 5) {
+            throw "Upgrade-in-place left an incorrect game count: $($gamesAfterUpgrade.Count)."
+          }
+
+          Write-Host "Upgrade-in-place smoke test passed: existing collection was updated without file replacement errors."
+
           $uninstaller = Join-Path $testDirectory "unins000.exe"
           if (-not (Test-Path $uninstaller)) {
             throw "The collection uninstaller was not installed."
@@ -245,11 +259,13 @@ jobs:
           make_latest: false
           generate_release_notes: false
           body: |
+            Correção 1.0.3: o instalador fecha processos Amanda em uso e agenda a substituição de executáveis bloqueados para a reinicialização.
             Correção 1.0.2: fundo azul limpo sem textos de OSD, música original em loop e seleção persistente das versões.
             Correção 1.0.1: removidos caracteres inválidos dos nomes internos de pastas e atalhos do Windows.
             Inclui os jogos originais Amanda v1, v1.1, v1.2, v1.3 e v1.4.2 em um instalador único.
             O menu usa o frame autêntico LoopingBlueScreen sem o texto PLAY / CH 03 / SLP e o ícone original de Amanda.
             A música original Daro the Explaro Loop toca em volume médio; M ou o botão na tela liga/desliga.
+            O teste automatizado cobre instalação inicial, atualização por cima da instalação existente e desinstalação.
             Os cinco instaladores e releases individuais permanecem intactos.
           files: output/Amanda-The-Adventure-Pilot-Episode-Collections-Setup.exe
           fail_on_unmatched_files: true
