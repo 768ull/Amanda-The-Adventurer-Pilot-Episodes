@@ -1,0 +1,224 @@
+name: Build Amanda native Linux AppImages
+
+on:
+  workflow_run:
+    workflows:
+      - "Reconstruct Amanda Unity projects for Linux port"
+    types:
+      - completed
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  check-unity-license:
+    name: Check Unity build authorization
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    outputs:
+      available: ${{ steps.check.outputs.available }}
+    steps:
+      - name: Check required Unity Personal license secrets
+        id: check
+        shell: bash
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          if [ -n "$UNITY_LICENSE" ] && [ -n "$UNITY_EMAIL" ] && [ -n "$UNITY_PASSWORD" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "Unity license credentials are configured."
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## Native Linux build is waiting for Unity activation"
+              echo ""
+              echo "The five reconstructed Unity projects are available, but one or more required repository Actions secrets are missing."
+              echo "Configure UNITY_LICENSE, UNITY_EMAIL and UNITY_PASSWORD under Settings > Secrets and variables > Actions."
+              echo "Do not paste license files or account credentials into a commit or chat."
+              echo ""
+              echo "After adding the secrets, rerun the workflow named 'Reconstruct Amanda Unity projects for Linux port'. Its successful completion will trigger this Linux build workflow."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  explain-missing-license:
+    name: Explain the Unity license requirement
+    needs: check-unity-license
+    if: ${{ needs.check-unity-license.outputs.available != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add license setup instructions
+        shell: bash
+        run: |
+          {
+            echo "## Required before Unity can build a native Linux player"
+            echo ""
+            echo "For a Unity Personal license, activate Unity Hub once, then add the generated .ulf contents as UNITY_LICENSE. Also add UNITY_EMAIL and UNITY_PASSWORD as repository Actions secrets."
+            echo "These are private GitHub secrets; their values are not printed in this workflow."
+            echo ""
+            echo "No Wine or Proton fallback is used."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-linux:
+    name: Build Linux AppImage ${{ matrix.version }}
+    needs: check-unity-license
+    if: ${{ needs.check-unity-license.outputs.available == 'true' && github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: v1
+            project: Amanda-v1
+            artifact: Amanda-Unity-Amanda-v1
+          - version: v1.1
+            project: Amanda-v1.1
+            artifact: Amanda-Unity-Amanda-v1.1
+          - version: v1.2
+            project: Amanda-v1.2
+            artifact: Amanda-Unity-Amanda-v1.2
+          - version: v1.3
+            project: Amanda-v1.3
+            artifact: Amanda-Unity-Amanda-v1.3
+          - version: v1.4.2
+            project: Amanda-v1.4.2
+            artifact: Amanda-Unity-Amanda-v1.4.2
+    steps:
+      - name: Download reconstructed Unity project
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: reconstructed/${{ matrix.project }}
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify reconstructed Unity project structure
+        shell: bash
+        run: |
+          set -euo pipefail
+          project="reconstructed/${{ matrix.project }}"
+          test -d "$project/Assets"
+          test -d "$project/ProjectSettings"
+          test -f "$project/ProjectSettings/ProjectVersion.txt"
+          echo "Unity version for ${{ matrix.version }}:"
+          cat "$project/ProjectSettings/ProjectVersion.txt"
+
+      - name: Build native Linux x86_64 player with Unity
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          targetPlatform: StandaloneLinux64
+          projectPath: reconstructed/${{ matrix.project }}
+          buildName: Amanda-${{ matrix.version }}
+          buildsPath: build
+
+      - name: Package Linux player as AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_root="build/StandaloneLinux64"
+          if [ ! -d "$build_root" ]; then
+            echo "Unity Linux build folder was not found. Build output:"
+            find build -maxdepth 5 -type f -print || true
+            exit 1
+          fi
+
+          player="$(find "$build_root" -type f -name '*.x86_64' -print -quit)"
+          if [ -z "$player" ]; then
+            while IFS= read -r candidate; do
+              if file "$candidate" | grep -q 'ELF 64-bit.*executable'; then
+                player="$candidate"
+                break
+              fi
+            done < <(find "$build_root" -type f -perm -u+x)
+          fi
+          if [ -z "$player" ]; then
+            echo "Could not identify the native Linux player executable."
+            find "$build_root" -maxdepth 4 -type f -print
+            exit 1
+          fi
+
+          appdir="AppDir"
+          mkdir -p "$appdir/usr/lib/amanda" "$appdir/usr/share/icons/hicolor/scalable/apps" dist
+          cp -a "$build_root/." "$appdir/usr/lib/amanda/"
+
+          player_relative="$(realpath --relative-to="$appdir/usr/lib/amanda" "$player")"
+          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\ncd "$HERE/usr/lib/amanda"\nexec "$HERE/usr/lib/amanda/%s" "$@"\n' "$player_relative" > "$appdir/AppRun"
+          chmod +x "$appdir/AppRun"
+
+          cat > "$appdir/amanda.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Amanda - Pilot Episodes
+          Comment=Native Linux build
+          Exec=AppRun
+          Icon=amanda
+          Categories=Game;
+          Terminal=false
+          EOF
+
+          cat > "$appdir/amanda.svg" <<'EOF'
+          <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+            <rect x="20" y="38" width="216" height="160" rx="22" fill="#26344a"/>
+            <rect x="35" y="53" width="186" height="130" rx="12" fill="#f3e8d0"/>
+            <rect x="48" y="66" width="160" height="104" rx="8" fill="#111827"/>
+            <circle cx="128" cy="118" r="30" fill="#9c3743"/>
+            <path d="M111 118l12-12 22 24" fill="none" stroke="#f3e8d0" stroke-width="8" stroke-linecap="round"/>
+            <rect x="92" y="202" width="72" height="10" rx="5" fill="#d6b98c"/>
+            <rect x="105" y="214" width="46" height="8" rx="4" fill="#d6b98c"/>
+          </svg>
+          EOF
+          cp "$appdir/amanda.svg" "$appdir/usr/share/icons/hicolor/scalable/apps/amanda.svg"
+          ln -sf amanda.svg "$appdir/.DirIcon"
+
+          curl -fL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o appimagetool
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run "$appdir" "dist/Amanda-${{ matrix.version }}-Linux-x86_64.AppImage"
+          chmod +x "dist/Amanda-${{ matrix.version }}-Linux-x86_64.AppImage"
+          file "dist/Amanda-${{ matrix.version }}-Linux-x86_64.AppImage"
+
+      - name: Upload native Linux AppImage and player
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Linux-AppImage-${{ matrix.version }}
+          path: |
+            dist/*.AppImage
+            build/StandaloneLinux64/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  publish-linux-release:
+    name: Publish five native Linux AppImages
+    needs:
+      - check-unity-license
+      - build-linux
+    if: ${{ needs.check-unity-license.outputs.available == 'true' && needs.build-linux.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all Linux AppImages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: Amanda-Linux-AppImage-*
+          path: release-assets
+          merge-multiple: true
+          run-id: ${{ github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish AppImages in a separate GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: Amanda-Linux-AppImages-${{ github.event.workflow_run.id }}
+          name: Amanda - Linux nativo (AppImage)
+          target_commitish: ${{ github.event.workflow_run.head_sha }}
+          draft: false
+          prerelease: false
+          files: release-assets/*.AppImage
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
