@@ -10,7 +10,7 @@
 [Setup]
 AppId=Amanda-The-Adventure-Pilot-Episode-Collections
 AppName={#AppName}
-AppVersion=1.0.1
+AppVersion=1.0.2
 AppPublisher=768ull
 DefaultDirName={autopf}\Amanda The Adventure Pilot Episode Collections
 DefaultGroupName={#ShortcutName}
@@ -38,6 +38,7 @@ Source: "launcher\publish\AmandaLauncher.exe"; DestDir: "{app}"; Flags: ignoreve
 Source: "launcher\Assets\Amanda.ico"; DestDir: "{app}\Assets"; Flags: ignoreversion
 Source: "launcher\Assets\Amanda.png"; DestDir: "{app}\Assets"; Flags: ignoreversion
 Source: "launcher\Assets\TV-Static.png"; DestDir: "{app}\Assets"; Flags: ignoreversion
+Source: "launcher\Assets\Menu-Music.wav"; DestDir: "{app}\Assets"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#ShortcutName}"; Filename: "{app}\AmandaLauncher.exe"; WorkingDir: "{app}"
