@@ -68,6 +68,9 @@ jobs:
             review/tv-candidates/
             review/TV-candidate-index.json
             review/TV-extraction-report.txt
+            review/Unity-object-types.json
+            review/Unity-named-TV-video-objects.json
+            review/loose-media-and-named-files.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
