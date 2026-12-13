@@ -43,12 +43,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Could not clone UABEA-CLI." }
           msbuild tools/UABEA-CLI/UABEAvalonia.sln /restore /p:Configuration=Release
           if ($LASTEXITCODE -ne 0) { throw "UABEA-CLI build failed." }
-          $cli = Get-ChildItem -LiteralPath tools/UABEA-CLI -Recurse -File |
-            Where-Object { $_.Name -in @("UABEAvalonia.exe", "UABEAvalonia.dll") } |
-            Select-Object -First 1
-          if (-not $cli) { throw "UABEAvalonia executable was not found after build." }
-          "UABEA_CLI=$($cli.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "UABEA command line ready: $($cli.FullName)"
+          $cliPath = Join-Path $PWD.Path "tools/UABEA-CLI/UABEAvalonia/bin/Release/net6.0/UABEAvalonia.dll"
+          if (-not (Test-Path -LiteralPath $cliPath)) {
+            throw "Main UABEAvalonia CLI was not found at the expected project output path: $cliPath"
+          }
+          "UABEA_CLI=$cliPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using the main UABEAvalonia CLI: $cliPath"
 
       - name: Build current Cpp2IL development CLI
         shell: pwsh
@@ -117,7 +117,8 @@ jobs:
 
           foreach ($spec in $versions) {
             Write-Host "========== Processing $($spec.Version) =========="
-            $root = Join-Path "deep-recovery" $spec.Folder
+            $workspaceRoot = $PWD.Path
+            $root = Join-Path $workspaceRoot (Join-Path "deep-recovery" $spec.Folder)
             $sourceRoot = Join-Path $env:RUNNER_TEMP ("source-" + $spec.Folder)
             $zipPath = Join-Path $env:RUNNER_TEMP $spec.Archive
             New-Item -ItemType Directory -Force -Path $root,$sourceRoot | Out-Null
@@ -159,43 +160,57 @@ jobs:
               }
               $report.Add("- Original managed assemblies preserved: $($managedFiles.Count)")
 
-              # UABEA: attempt batch dumps from serialized files and asset bundles.
+              # UABEA CLI supports batch export of AssetBundles. It does not expose
+              # direct SerializedFile object export, so .assets/.ress files are inventoried
+              # separately and are not incorrectly passed to the bundle-only command.
               $uabeaOut = Join-Path $root "UABEA"
               $uabeaLogs = Join-Path $uabeaOut "logs"
               New-Item -ItemType Directory -Force -Path $uabeaLogs | Out-Null
-              $uabeaInputs = Get-ChildItem -LiteralPath $gameRoot -Recurse -File |
-                Where-Object { $_.Extension.ToLowerInvariant() -in @(".bundle", ".assetbundle", ".unity3d", ".assets") }
+              $serializedFiles = @(Get-ChildItem -LiteralPath $gameRoot -Recurse -File |
+                Where-Object { $_.Extension.ToLowerInvariant() -in @(".assets", ".ress") })
+              $uabeaCandidates = @(Get-ChildItem -LiteralPath $gameRoot -Recurse -File |
+                Where-Object {
+                  $_.Extension.ToLowerInvariant() -in @(".bundle", ".assetbundle", ".unity3d") -or
+                  $_.FullName -match "[\\/]StreamingAssets[\\/]"
+                })
               $uabeaStatus = "not run"
-              if ($env:UABEA_CLI -and (Test-Path -LiteralPath $env:UABEA_CLI) -and $uabeaInputs.Count -gt 0) {
-                $ok = 0
-                $bad = 0
-                foreach ($inputFile in $uabeaInputs) {
-                  $outDir = Join-Path $uabeaOut ([IO.Path]::GetFileNameWithoutExtension($inputFile.Name))
-                  New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-                  $log = Join-Path $uabeaLogs ($inputFile.Name + ".log")
-                  Push-Location $outDir
+              $uabeaSuccess = 0
+              $uabeaFailed = 0
+              if ($env:UABEA_CLI -and (Test-Path -LiteralPath $env:UABEA_CLI) -and $uabeaCandidates.Count -gt 0) {
+                $index = 0
+                foreach ($inputFile in $uabeaCandidates) {
+                  $index++
+                  $bundleOut = Join-Path $uabeaOut ("bundle-" + $index.ToString("D5"))
+                  New-Item -ItemType Directory -Force -Path $bundleOut | Out-Null
+                  $stagedBundle = Join-Path $bundleOut $inputFile.Name
+                  $log = Join-Path $uabeaLogs ($index.ToString("D5") + "-" + $inputFile.Name + ".log")
                   try {
-                    if ($env:UABEA_CLI.EndsWith(".dll", [StringComparison]::OrdinalIgnoreCase)) {
-                      & dotnet $env:UABEA_CLI "exportdumps" $inputFile.FullName "-all" "-keepnames" 2>&1 | Tee-Object -FilePath $log
+                    Copy-Item -LiteralPath $inputFile.FullName -Destination $stagedBundle -Force
+                    $commandOutput = & dotnet $env:UABEA_CLI "batchexportbundle" $bundleOut "-md" 2>&1
+                    $exitCode = $LASTEXITCODE
+                    $commandOutput | Out-File -LiteralPath $log -Encoding utf8
+                    if ($exitCode -eq 0) {
+                      $uabeaSuccess++
                     } else {
-                      & $env:UABEA_CLI "exportdumps" $inputFile.FullName "-all" "-keepnames" 2>&1 | Tee-Object -FilePath $log
+                      $uabeaFailed++
+                      Add-Content -LiteralPath $log -Value ("UABEA exit code: " + $exitCode)
                     }
-                    if ($LASTEXITCODE -eq 0) { $ok++ } else { $bad++ }
                   } catch {
                     $_ | Out-String | Set-Content -LiteralPath $log -Encoding utf8
-                    $bad++
+                    $uabeaFailed++
                   }
-                  Pop-Location
                 }
-                $uabeaStatus = "attempted $($uabeaInputs.Count) candidate files; successful=$ok; failed=$bad"
+                $uabeaExported = @(Get-ChildItem -LiteralPath $uabeaOut -Recurse -File |
+                  Where-Object { $_.FullName -notmatch "[\\/]logs[\\/]" -and $_.Directory.Name -like "bundle-*" -and $_.Name -ne $inputFile.Name })
+                $uabeaStatus = "checked $($uabeaCandidates.Count) candidate files; commands exit-zero=$uabeaSuccess; commands failed=$uabeaFailed; staged/exported files retained"
               } elseif (-not $env:UABEA_CLI) {
-                $uabeaStatus = "not run: CLI build unavailable"
+                $uabeaStatus = "not run: main UABEA CLI unavailable"
               } else {
-                $uabeaStatus = "not applicable: no serialized files or AssetBundles found"
+                $uabeaStatus = "not applicable: no bundle candidates found"
               }
-              $report.Add("- UABEA: $uabeaStatus")
-              $report.Add("- UABEA candidate inputs: $($uabeaInputs.Count)")
-
+              $report.Add("- UABEA bundle pass: $uabeaStatus")
+              $report.Add("- UABEA bundle candidates: $($uabeaCandidates.Count)")
+              $report.Add("- SerializedFile candidates (.assets/.ress): $($serializedFiles.Count)")
               # IL2CPP tools only work when both the native runtime binary and metadata exist.
               $nativeBinaries = Get-ChildItem -LiteralPath $gameRoot -Recurse -File |
                 Where-Object { $_.Name -ieq "GameAssembly.dll" -or $_.Name -ieq "libil2cpp.so" }
