@@ -1,0 +1,229 @@
+name: Recover additional Amanda Unity data with UnityRift
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/recover-unity-extras.yml"
+  workflow_dispatch:
+  workflow_run:
+    workflows:
+      - "Reconstruct Amanda Unity projects for Linux port"
+    types:
+      - completed
+
+permissions:
+  contents: read
+
+concurrency:
+  group: amanda-unityrift-recovery
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    name: UnityRift recovery \${{ matrix.version }}
+    if: \${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - version: v1
+            archive: Amanda.v1.zip
+            folder: Amanda-v1
+          - version: v1.1
+            archive: Amanda.v1.1.zip
+            folder: Amanda-v1.1
+          - version: v1.2
+            archive: Amanda.v1.2.zip
+            folder: Amanda-v1.2
+          - version: v1.3
+            archive: Amanda.V1.3.zip
+            folder: Amanda-v1.3
+          - version: v1.4.2
+            archive: Amanda.V1.4.2.zip
+            folder: Amanda-v1.4.2
+
+    steps:
+      - name: Set up .NET 8 for UnityRift CLI
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Download UnityRift CLI 0.24.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $toolUrl = "https://github.com/Diphome/UnityRift/releases/download/v0.24.0/UnityRift.cli-0.24.0.zip"
+          $toolZip = Join-Path $env:RUNNER_TEMP "UnityRift.cli-0.24.0.zip"
+          $toolDir = Join-Path $env:RUNNER_TEMP "UnityRift"
+          Invoke-WebRequest -Uri $toolUrl -OutFile $toolZip -Headers @{ "User-Agent" = "Amanda-UnityRift-Recovery" }
+          Expand-Archive -LiteralPath $toolZip -DestinationPath $toolDir -Force
+          $cli = Get-ChildItem -LiteralPath $toolDir -Recurse -File -Filter "UnityRiftCLI.dll" | Select-Object -First 1
+          if (-not $cli) {
+            Get-ChildItem -LiteralPath $toolDir -Recurse -File | Select-Object -First 80 FullName | Format-Table -AutoSize | Out-String | Write-Host
+            throw "UnityRiftCLI.dll was not found in the official CLI archive."
+          }
+          "UNIRIFT_CLI=$($cli.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using UnityRift CLI: $($cli.FullName)"
+          & dotnet $cli.FullName --help
+
+      - name: Download the original Amanda build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $releaseUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/Amanda"
+          $release = Invoke-RestMethod -Uri $releaseUrl -Headers @{ "User-Agent" = "Amanda-UnityRift-Recovery" }
+          $asset = $release.assets | Where-Object { $_.name -ceq "\${{ matrix.archive }}" } | Select-Object -First 1
+          if (-not $asset) { throw "Original release asset was not found: \${{ matrix.archive }}" }
+
+          $zipPath = Join-Path $env:RUNNER_TEMP "\${{ matrix.archive }}"
+          $sourceRoot = Join-Path $env:RUNNER_TEMP "Amanda-UnityRift-Source"
+          New-Item -ItemType Directory -Path $sourceRoot -Force | Out-Null
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers @{ "User-Agent" = "Amanda-UnityRift-Recovery" }
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $sourceRoot -Force
+
+          $gameExe = Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Filter "Amanda The Adventurer.exe" | Select-Object -First 1
+          if (-not $gameExe) { throw "Amanda The Adventurer.exe was not found in \${{ matrix.archive }}." }
+          $gameRoot = $gameExe.Directory.FullName
+          $dataFolder = Join-Path $gameRoot ($gameExe.BaseName + "_Data")
+          if (-not (Test-Path $dataFolder)) {
+            $candidate = Get-ChildItem -LiteralPath $gameRoot -Directory -Filter "*_Data" | Select-Object -First 1
+            if ($candidate) { $dataFolder = $candidate.FullName }
+          }
+          if (-not (Test-Path $dataFolder)) { throw "Unity *_Data directory was not found for \${{ matrix.version }}." }
+
+          $outputRoot = Join-Path $env:GITHUB_WORKSPACE "unityrift-recovery/\${{ matrix.folder }}"
+          New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
+          "AMANDA_GAME_ROOT=$gameRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "UNITYRIFT_OUTPUT=$outputRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Game folder: $gameRoot"
+          Write-Host "Unity data folder: $dataFolder"
+
+      - name: Extract assets, serialized data and script information with UnityRift
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $cli = $env:UNIRIFT_CLI
+          $gameRoot = $env:AMANDA_GAME_ROOT
+          $root = $env:UNITYRIFT_OUTPUT
+          $logs = Join-Path $root "logs"
+          New-Item -ItemType Directory -Path $logs -Force | Out-Null
+
+          $results = [System.Collections.Generic.List[string]]::new()
+          $results.Add("# UnityRift supplemental recovery - \${{ matrix.version }}")
+          $results.Add("")
+          $results.Add("Source: \${{ matrix.archive }}")
+          $results.Add("Tool: UnityRift CLI 0.24.0 (.NET 8)")
+          $results.Add("The outputs are supplemental exports, kept separate from the AssetRipper reconstructed Unity project.")
+          $results.Add("")
+          $passResults = [System.Collections.Generic.List[string]]::new()
+
+          function Invoke-UnityRiftPass {
+            param(
+              [Parameter(Mandatory=$true)][string]$Name,
+              [Parameter(Mandatory=$true)][string[]]$Arguments
+            )
+            $logPath = Join-Path $logs "$Name.log"
+            $summaryPath = Join-Path $root "$Name-summary.json"
+            if ($Arguments -notcontains "--summary-json") {
+              $Arguments += @("--summary-json", $summaryPath)
+            }
+            Write-Host "===== UnityRift pass: $Name ====="
+            try {
+              & dotnet $cli @Arguments 2>&1 | Tee-Object -FilePath $logPath
+              $code = $LASTEXITCODE
+            } catch {
+              $_ | Out-String | Set-Content -LiteralPath $logPath -Encoding utf8
+              $code = 99
+            }
+            $status = if ($code -eq 0) { "completed" } elseif ($code -eq 2) { "completed with partial asset failures" } else { "failed (exit $code)" }
+            $passResults.Add("- \${Name}: $status")
+            Write-Host "UnityRift pass '$Name' exit code: $code"
+          }
+
+          # Inventory includes all Unity object types and an XML asset list.
+          $inventory = Join-Path $root "inventory"
+          New-Item -ItemType Directory -Path $inventory -Force | Out-Null
+          Invoke-UnityRiftPass -Name "inventory" -Arguments @(
+            $gameRoot, "-m", "info", "-t", "all", "--load-all",
+            "--export-asset-list", "xml", "-o", $inventory,
+            "--log-level", "debug", "--log-output", "both"
+          )
+
+          # Export supported assets to usable formats: textures, sprites, audio, video,
+          # meshes, fonts, TextAssets, shaders, animations and MonoBehaviour data.
+          $assets = Join-Path $root "exported-assets"
+          New-Item -ItemType Directory -Path $assets -Force | Out-Null
+          Invoke-UnityRiftPass -Name "export-assets" -Arguments @(
+            $gameRoot, "-m", "export", "-t", "all", "-g", "containerFull",
+            "-o", $assets, "--image-format", "png", "--audio-format", "wav",
+            "--il2cpp", "--log-level", "debug", "--log-output", "both"
+          )
+
+          # Preserve raw serialized objects as an independent recovery source.
+          $raw = Join-Path $root "raw-assets"
+          New-Item -ItemType Directory -Path $raw -Force | Out-Null
+          Invoke-UnityRiftPass -Name "export-raw" -Arguments @(
+            $gameRoot, "-m", "exportRaw", "-t", "all", "--load-all",
+            "-g", "containerFull", "-o", $raw,
+            "--log-level", "debug", "--log-output", "both"
+          )
+
+          # Dump script component data separately so fields/references are easier to inspect.
+          $mono = Join-Path $root "monobehaviour-dumps"
+          New-Item -ItemType Directory -Path $mono -Force | Out-Null
+          Invoke-UnityRiftPass -Name "monobehaviour-dump" -Arguments @(
+            $gameRoot, "-m", "dump", "-t", "monoBehaviour", "--il2cpp",
+            "-o", $mono, "--log-level", "debug", "--log-output", "both"
+          )
+
+          # Recover C#-like stubs and retain managed or Cpp2IL-generated assemblies.
+          # Mono builds may include method IL; IL2CPP dummy assemblies are metadata-only.
+          $dotnetOut = Join-Path $root "dotnet-code-recovery"
+          New-Item -ItemType Directory -Path $dotnetOut -Force | Out-Null
+          Invoke-UnityRiftPass -Name "dotnet-assemblies-and-stubs" -Arguments @(
+            $gameRoot, "-m", "dotnet", "--dotnet-to-files",
+            "--dotnet-export-dll", "--dotnet-il",
+            "-o", $dotnetOut, "--log-level", "debug", "--log-output", "both"
+          )
+
+          $fileList = Get-ChildItem -LiteralPath $root -Recurse -File
+          $totalBytes = ($fileList | Measure-Object -Property Length -Sum).Sum
+          $extensionSummary = $fileList | Group-Object Extension | Sort-Object Count -Descending
+          $results.Add("## Extraction passes")
+          $results.Add("")
+          foreach ($item in $passResults) { $results.Add($item) }
+          $results.Add("")
+          $results.Add("## Output inventory")
+          $results.Add("")
+          $results.Add("- Files created: $($fileList.Count)")
+          $results.Add("- Total output size: $([math]::Round($totalBytes / 1GB, 2)) GB")
+          $results.Add("")
+          $results.Add("| Extension | Files |")
+          $results.Add("|---|---:|")
+          foreach ($group in $extensionSummary) {
+            $ext = if ([string]::IsNullOrWhiteSpace($group.Name)) { "(no extension)" } else { $group.Name }
+            $results.Add("| $ext | $($group.Count) |")
+          }
+          $results.Add("")
+          $results.Add("## Important limitations")
+          $results.Add("")
+          $results.Add("- This is a second extraction pass, not the original developer Unity source project.")
+          $results.Add("- Extracted MonoBehaviour data and C#-like stubs do not restore original comments, source formatting, or all original method logic.")
+          $results.Add("- For IL2CPP, Cpp2IL-generated dummy assemblies contain metadata/stubs; native method bodies are not restored by this pass.")
+          $results | Set-Content -LiteralPath (Join-Path $root "UNITYRIFT-RECOVERY-REPORT.md") -Encoding utf8
+          $results | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload supplemental UnityRift recovery
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-UnityRift-Recovery-\${{ matrix.version }}
+          path: unityrift-recovery/\${{ matrix.folder }}/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 30
