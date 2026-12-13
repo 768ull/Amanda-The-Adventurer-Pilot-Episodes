@@ -180,6 +180,44 @@ jobs:
           Get-FileHash -LiteralPath $installer -Algorithm SHA256 | Format-List | Out-String | Set-Content "output/installer-sha256.txt"
           Write-Host "Verified combined installer: $($file.Length) bytes"
 
+      - name: Run a silent installation smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = (Resolve-Path "output/Amanda-The-Adventure-Pilot-Episode-Collections-Setup.exe").Path
+          $testDirectory = Join-Path $env:RUNNER_TEMP "AmandaCollectionsSmokeTest"
+
+          $install = Start-Process -FilePath $installer -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$testDirectory") -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            throw "Silent installation smoke test failed with exit code $($install.ExitCode)."
+          }
+
+          if (-not (Test-Path (Join-Path $testDirectory "AmandaLauncher.exe"))) {
+            throw "AmandaLauncher.exe was not installed."
+          }
+          if (-not (Test-Path (Join-Path $testDirectory "Assets\TV-Static.png"))) {
+            throw "The original TV frame was not installed."
+          }
+          if (-not (Test-Path (Join-Path $testDirectory "Assets\Amanda.ico"))) {
+            throw "The original Amanda icon was not installed."
+          }
+
+          $games = @(Get-ChildItem -LiteralPath (Join-Path $testDirectory "Games") -Recurse -File -Filter "Amanda The Adventurer.exe")
+          if ($games.Count -ne 5) {
+            throw "Expected 5 installed game executables, found $($games.Count)."
+          }
+
+          $uninstaller = Join-Path $testDirectory "unins000.exe"
+          if (-not (Test-Path $uninstaller)) {
+            throw "The collection uninstaller was not installed."
+          }
+          $remove = Start-Process -FilePath $uninstaller -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
+          if ($remove.ExitCode -ne 0) {
+            throw "Smoke-test cleanup failed with exit code $($remove.ExitCode)."
+          }
+
+          Write-Host "Smoke test passed: launcher, original assets and all five games installed, then uninstalled cleanly."
+
       - name: Upload the Windows collection installer
         uses: actions/upload-artifact@v4
         with:
@@ -204,8 +242,8 @@ jobs:
           make_latest: false
           generate_release_notes: false
           body: |
-            Coleção adicional para Windows com um instalador único.
-            Inclui os jogos originais Amanda v1, v1.1, v1.2, v1.3 e v1.4.2.
+            Correção 1.0.1: removidos caracteres inválidos dos nomes internos de pastas e atalhos do Windows.
+            Inclui os jogos originais Amanda v1, v1.1, v1.2, v1.3 e v1.4.2 em um instalador único.
             O menu usa o frame autêntico LoopingBlueScreen e o ícone original de Amanda.
             Os cinco instaladores e releases individuais permanecem intactos.
           files: output/Amanda-The-Adventure-Pilot-Episode-Collections-Setup.exe
