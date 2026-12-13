@@ -28,6 +28,11 @@ SUPPORTED_EXTENSIONS = {
     ".ogv",
 }
 
+# These three recovered primitive OBJ files reference UV indices despite
+# containing no UV-coordinate records. Godot's OBJ importer rejects them.
+# The untouched originals remain in the deep-recovery artifact.
+KNOWN_INVALID_OBJ_BASENAMES = {"icosahedron.obj", "icosphere.obj", "pyramid.obj"}
+
 
 def find_export_dir(recovery_root: Path, folder_name: str) -> Path | None:
     expected_parent = recovery_root / folder_name / "UnityRift" / "exported-assets"
@@ -55,6 +60,7 @@ def import_version(version: str, folder_name: str, source: Path, destination_roo
 
     copied = 0
     skipped = 0
+    skipped_invalid_obj: list[str] = []
     extensions: collections.Counter[str] = collections.Counter()
     records: list[dict] = []
 
@@ -64,6 +70,10 @@ def import_version(version: str, folder_name: str, source: Path, destination_roo
         extension = item.suffix.lower()
         if extension not in SUPPORTED_EXTENSIONS:
             skipped += 1
+            continue
+        if extension == ".obj" and item.name.lower() in KNOWN_INVALID_OBJ_BASENAMES:
+            skipped += 1
+            skipped_invalid_obj.append(item.relative_to(export_dir).as_posix())
             continue
 
         relative = item.relative_to(export_dir)
@@ -89,6 +99,7 @@ def import_version(version: str, folder_name: str, source: Path, destination_roo
         "destination": destination.as_posix(),
         "files_copied": copied,
         "files_skipped": skipped,
+        "invalid_obj_files_skipped": skipped_invalid_obj,
         "extensions": dict(sorted(extensions.items())),
         "files": records,
     }
@@ -116,8 +127,10 @@ def main() -> int:
         imported.append(result)
         print(
             f"{version}: copied {result['files_copied']} files; "
-            f"skipped {result['files_skipped']} unsupported files"
+            f"skipped {result['files_skipped']} unsupported/invalid files"
         )
+        for invalid_obj in result["invalid_obj_files_skipped"]:
+            print(f"  skipped invalid OBJ (kept in raw recovery artifact): {invalid_obj}")
 
     manifest = {
         "project": "Amanda - Pilot Episodes (Godot Port)",
