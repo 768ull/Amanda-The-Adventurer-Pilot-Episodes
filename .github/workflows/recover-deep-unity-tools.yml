@@ -1,0 +1,295 @@
+name: Deep Amanda recovery with UABEA and IL2CPP tools
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/recover-deep-unity-tools.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: amanda-deep-recovery
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    name: Deep recovery for five Amanda versions
+    runs-on: windows-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout Amanda repository
+        uses: actions/checkout@v4
+
+      - name: Install .NET SDKs
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            6.0.x
+            10.0.x
+
+      - name: Install MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build UABEA command-line tool
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = "Continue"
+          New-Item -ItemType Directory -Force -Path tools | Out-Null
+          git clone --depth 1 https://github.com/alexz006/UABEA-CLI.git tools/UABEA-CLI
+          if ($LASTEXITCODE -ne 0) { throw "Could not clone UABEA-CLI." }
+          msbuild tools/UABEA-CLI/UABEAvalonia.sln /restore /p:Configuration=Release
+          if ($LASTEXITCODE -ne 0) { throw "UABEA-CLI build failed." }
+          $cli = Get-ChildItem -LiteralPath tools/UABEA-CLI -Recurse -File |
+            Where-Object { $_.Name -in @("UABEAvalonia.exe", "UABEAvalonia.dll") } |
+            Select-Object -First 1
+          if (-not $cli) { throw "UABEAvalonia executable was not found after build." }
+          "UABEA_CLI=$($cli.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "UABEA command line ready: $($cli.FullName)"
+
+      - name: Build current Cpp2IL development CLI
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = "Continue"
+          git clone --depth 1 --branch development https://github.com/SamboyCoding/Cpp2IL.git tools/Cpp2IL
+          if ($LASTEXITCODE -eq 0) {
+            dotnet publish tools/Cpp2IL/Cpp2IL/Cpp2IL.csproj -c Release -f net10.0 -r win-x64 --self-contained true -o tools/Cpp2IL-published
+          }
+          $cli = Get-ChildItem -LiteralPath tools/Cpp2IL-published -Recurse -File -Filter "Cpp2IL.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $cli) {
+            Write-Host "Current Cpp2IL source build unavailable; using the official Windows 2022.0.7 compatibility release."
+            Invoke-WebRequest -Uri "https://github.com/SamboyCoding/Cpp2IL/releases/download/2022.0.7/Cpp2IL-2022.0.7-Windows.exe" -OutFile "tools/Cpp2IL-fallback.exe"
+            if (Test-Path "tools/Cpp2IL-fallback.exe") { $cli = Get-Item "tools/Cpp2IL-fallback.exe" }
+          }
+          if ($cli) {
+            "CPP2IL_EXE=$($cli.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Cpp2IL ready: $($cli.FullName)"
+          } else {
+            Write-Warning "Cpp2IL could not be prepared."
+          }
+
+      - name: Download Il2CppDumper and Il2CppInspector
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = "Continue"
+          New-Item -ItemType Directory -Force -Path tools/Il2CppDumper | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/MyDearMoon/il2cpp-Dumper/releases/download/v1.4.0/Il2CppDumper-win-x64.zip" -OutFile "tools/Il2CppDumper.zip"
+          Expand-Archive -LiteralPath "tools/Il2CppDumper.zip" -DestinationPath "tools/Il2CppDumper" -Force
+          $dumper = Get-ChildItem -LiteralPath "tools/Il2CppDumper" -Recurse -File -Filter "Il2CppDumper.exe" | Select-Object -First 1
+          if ($dumper) {
+            "IL2CPP_DUMPER_EXE=$($dumper.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Il2CppDumper ready: $($dumper.FullName)"
+          } else { Write-Warning "Il2CppDumper executable not found." }
+
+          New-Item -ItemType Directory -Force -Path tools/Il2CppInspector | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/djkaty/Il2CppInspector/releases/download/2021.1/Il2CppInspector-2021.1.zip" -OutFile "tools/Il2CppInspector.zip"
+          Expand-Archive -LiteralPath "tools/Il2CppInspector.zip" -DestinationPath "tools/Il2CppInspector" -Force
+          $inspector = Get-ChildItem -LiteralPath "tools/Il2CppInspector" -Recurse -File -Filter "Il2CppInspector.exe" | Select-Object -First 1
+          if ($inspector) {
+            "IL2CPP_INSPECTOR_EXE=$($inspector.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Il2CppInspector ready: $($inspector.FullName)"
+          } else { Write-Warning "Il2CppInspector CLI executable not found." }
+
+      - name: Recover data from all five original Amanda builds
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $repo = "768ull/Amanda-The-Adventurer-Pilot-Episodes"
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/tags/Amanda" -Headers @{ "User-Agent" = "Amanda-Deep-Recovery" }
+          $versions = @(
+            @{ Version = "v1"; Archive = "Amanda.v1.zip"; Folder = "Amanda-v1" },
+            @{ Version = "v1.1"; Archive = "Amanda.v1.1.zip"; Folder = "Amanda-v1.1" },
+            @{ Version = "v1.2"; Archive = "Amanda.v1.2.zip"; Folder = "Amanda-v1.2" },
+            @{ Version = "v1.3"; Archive = "Amanda.V1.3.zip"; Folder = "Amanda-v1.3" },
+            @{ Version = "v1.4.2"; Archive = "Amanda.V1.4.2.zip"; Folder = "Amanda-v1.4.2" }
+          )
+          New-Item -ItemType Directory -Force -Path "deep-recovery" | Out-Null
+          $globalReport = [System.Collections.Generic.List[string]]::new()
+          $globalReport.Add("# Amanda deep recovery")
+          $globalReport.Add("")
+          $globalReport.Add("Supplemental extraction from the five original release archives. Earlier AssetRipper and UnityRift outputs are not modified.")
+          $globalReport.Add("")
+
+          foreach ($spec in $versions) {
+            Write-Host "========== Processing $($spec.Version) =========="
+            $root = Join-Path "deep-recovery" $spec.Folder
+            $sourceRoot = Join-Path $env:RUNNER_TEMP ("source-" + $spec.Folder)
+            $zipPath = Join-Path $env:RUNNER_TEMP $spec.Archive
+            New-Item -ItemType Directory -Force -Path $root,$sourceRoot | Out-Null
+            $report = [System.Collections.Generic.List[string]]::new()
+            $report.Add("# Deep recovery report - $($spec.Version)")
+            $report.Add("")
+            $report.Add("- Original archive: $($spec.Archive)")
+            try {
+              $asset = $release.assets | Where-Object { $_.name -ceq $spec.Archive } | Select-Object -First 1
+              if (-not $asset) { throw "Original release asset missing: $($spec.Archive)" }
+              Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers @{ "User-Agent" = "Amanda-Deep-Recovery" }
+              Expand-Archive -LiteralPath $zipPath -DestinationPath $sourceRoot -Force
+
+              $gameExe = Get-ChildItem -LiteralPath $sourceRoot -Recurse -File |
+                Where-Object { $_.Name -ieq "Amanda The Adventurer.exe" } | Select-Object -First 1
+              $gameRoot = $null
+              if ($gameExe) { $gameRoot = $gameExe.Directory.FullName }
+              if (-not $gameRoot) {
+                $dataCandidate = Get-ChildItem -LiteralPath $sourceRoot -Recurse -Directory -Filter "*_Data" | Select-Object -First 1
+                if ($dataCandidate) { $gameRoot = $dataCandidate.Parent.FullName }
+              }
+              if (-not $gameRoot) { throw "Could not locate the Unity game directory in $($spec.Archive)." }
+              $dataFolder = Get-ChildItem -LiteralPath $gameRoot -Directory -Filter "*_Data" | Select-Object -First 1
+              if (-not $dataFolder) { throw "Unity *_Data folder not found in $gameRoot" }
+              $report.Add("- Game directory: $gameRoot")
+              $report.Add("- Unity data directory: $($dataFolder.FullName)")
+
+              # Copy raw Managed assemblies as an independent, unmodified source set.
+              $managedDirs = Get-ChildItem -LiteralPath $gameRoot -Recurse -Directory -Filter "Managed"
+              $managedFiles = @()
+              foreach ($dir in $managedDirs) { $managedFiles += Get-ChildItem -LiteralPath $dir.FullName -Recurse -File -Filter "*.dll" }
+              if ($managedFiles.Count -gt 0) {
+                $managedOut = Join-Path $root "original-managed-assemblies"
+                New-Item -ItemType Directory -Force -Path $managedOut | Out-Null
+                foreach ($file in $managedFiles) {
+                  $dest = Join-Path $managedOut ($file.Directory.Name + "_" + $file.Name)
+                  Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
+                }
+              }
+              $report.Add("- Original managed assemblies preserved: $($managedFiles.Count)")
+
+              # UABEA: attempt batch dumps from serialized files and asset bundles.
+              $uabeaOut = Join-Path $root "UABEA"
+              $uabeaLogs = Join-Path $uabeaOut "logs"
+              New-Item -ItemType Directory -Force -Path $uabeaLogs | Out-Null
+              $uabeaInputs = Get-ChildItem -LiteralPath $gameRoot -Recurse -File |
+                Where-Object { $_.Extension.ToLowerInvariant() -in @(".bundle", ".assetbundle", ".unity3d", ".assets") }
+              $uabeaStatus = "not run"
+              if ($env:UABEA_CLI -and (Test-Path -LiteralPath $env:UABEA_CLI) -and $uabeaInputs.Count -gt 0) {
+                $ok = 0
+                $bad = 0
+                foreach ($inputFile in $uabeaInputs) {
+                  $outDir = Join-Path $uabeaOut ([IO.Path]::GetFileNameWithoutExtension($inputFile.Name))
+                  New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+                  $log = Join-Path $uabeaLogs ($inputFile.Name + ".log")
+                  Push-Location $outDir
+                  try {
+                    if ($env:UABEA_CLI.EndsWith(".dll", [StringComparison]::OrdinalIgnoreCase)) {
+                      & dotnet $env:UABEA_CLI "exportdumps" $inputFile.FullName "-all" "-keepnames" 2>&1 | Tee-Object -FilePath $log
+                    } else {
+                      & $env:UABEA_CLI "exportdumps" $inputFile.FullName "-all" "-keepnames" 2>&1 | Tee-Object -FilePath $log
+                    }
+                    if ($LASTEXITCODE -eq 0) { $ok++ } else { $bad++ }
+                  } catch {
+                    $_ | Out-String | Set-Content -LiteralPath $log -Encoding utf8
+                    $bad++
+                  }
+                  Pop-Location
+                }
+                $uabeaStatus = "attempted $($uabeaInputs.Count) candidate files; successful=$ok; failed=$bad"
+              } elseif (-not $env:UABEA_CLI) {
+                $uabeaStatus = "not run: CLI build unavailable"
+              } else {
+                $uabeaStatus = "not applicable: no serialized files or AssetBundles found"
+              }
+              $report.Add("- UABEA: $uabeaStatus")
+              $report.Add("- UABEA candidate inputs: $($uabeaInputs.Count)")
+
+              # IL2CPP tools only work when both the native runtime binary and metadata exist.
+              $nativeBinaries = Get-ChildItem -LiteralPath $gameRoot -Recurse -File |
+                Where-Object { $_.Name -ieq "GameAssembly.dll" -or $_.Name -ieq "libil2cpp.so" }
+              $metadataFiles = Get-ChildItem -LiteralPath $gameRoot -Recurse -File -Filter "global-metadata.dat"
+              $il2cppBinary = $nativeBinaries | Select-Object -First 1
+              $metadata = $metadataFiles | Select-Object -First 1
+
+              if ($il2cppBinary -and $metadata) {
+                $report.Add("- Runtime classification: IL2CPP (native binary and global-metadata.dat found)")
+                $il2cppRoot = Join-Path $root "IL2CPP"
+                New-Item -ItemType Directory -Force -Path $il2cppRoot | Out-Null
+
+                if ($env:CPP2IL_EXE -and (Test-Path -LiteralPath $env:CPP2IL_EXE)) {
+                  $outDir = Join-Path $il2cppRoot "Cpp2IL"
+                  New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+                  Push-Location $outDir
+                  try {
+                    & $env:CPP2IL_EXE "--game-path=$gameRoot" 2>&1 | Tee-Object -FilePath (Join-Path $outDir "Cpp2IL.log")
+                    $report.Add("- Cpp2IL: executed; exit code $LASTEXITCODE")
+                  } catch {
+                    $_ | Out-String | Set-Content -LiteralPath (Join-Path $outDir "Cpp2IL.log") -Encoding utf8
+                    $report.Add("- Cpp2IL: execution error; see log")
+                  }
+                  Pop-Location
+                } else { $report.Add("- Cpp2IL: unavailable") }
+
+                if ($env:IL2CPP_DUMPER_EXE -and (Test-Path -LiteralPath $env:IL2CPP_DUMPER_EXE)) {
+                  $outDir = Join-Path $il2cppRoot "Il2CppDumper"
+                  New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+                  try {
+                    & $env:IL2CPP_DUMPER_EXE $il2cppBinary.FullName $metadata.FullName $outDir 2>&1 |
+                      Tee-Object -FilePath (Join-Path $outDir "Il2CppDumper.log")
+                    $report.Add("- Il2CppDumper: executed; exit code $LASTEXITCODE")
+                  } catch {
+                    $_ | Out-String | Set-Content -LiteralPath (Join-Path $outDir "Il2CppDumper.log") -Encoding utf8
+                    $report.Add("- Il2CppDumper: execution error; see log")
+                  }
+                } else { $report.Add("- Il2CppDumper: unavailable") }
+
+                if ($env:IL2CPP_INSPECTOR_EXE -and (Test-Path -LiteralPath $env:IL2CPP_INSPECTOR_EXE)) {
+                  $outDir = Join-Path $il2cppRoot "Il2CppInspector"
+                  New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+                  try {
+                    & $env:IL2CPP_INSPECTOR_EXE "-i" $il2cppBinary.FullName "-m" $metadata.FullName "--select-outputs" "--cs-out" (Join-Path $outDir "types.cs") "--json-out" (Join-Path $outDir "metadata.json") "--dll-out" (Join-Path $outDir "dummy-dlls") 2>&1 |
+                      Tee-Object -FilePath (Join-Path $outDir "Il2CppInspector.log")
+                    $report.Add("- Il2CppInspector 2021.1: executed as legacy comparison; exit code $LASTEXITCODE")
+                  } catch {
+                    $_ | Out-String | Set-Content -LiteralPath (Join-Path $outDir "Il2CppInspector.log") -Encoding utf8
+                    $report.Add("- Il2CppInspector 2021.1: execution error; see log")
+                  }
+                } else { $report.Add("- Il2CppInspector: unavailable") }
+              } else {
+                $runtime = if ($managedFiles.Count -gt 0) { "Mono/.NET managed build" } else { "runtime type not conclusively identified" }
+                $report.Add("- Runtime classification: $runtime")
+                $report.Add("- Cpp2IL: not applicable; no GameAssembly.dll/libil2cpp.so and global-metadata.dat pair")
+                $report.Add("- Il2CppDumper: not applicable; no IL2CPP binary/metadata pair")
+                $report.Add("- Il2CppInspector: not applicable; no IL2CPP binary/metadata pair")
+              }
+
+              $inventory = Get-ChildItem -LiteralPath $gameRoot -Recurse -File |
+                Where-Object { $_.Extension.ToLowerInvariant() -in @(".assets", ".ress", ".resource", ".bundle", ".unity3d", ".assetbundle", ".dat", ".dll", ".so") }
+              $inventory | Select-Object FullName,Length,Extension |
+                Export-Csv -NoTypeInformation -Encoding utf8 -Path (Join-Path $root "unity-binary-inventory.csv")
+              $report.Add("- Unity binary/resource inventory entries: $($inventory.Count)")
+              $report.Add("")
+              $report.Add("## Important interpretation")
+              $report.Add("")
+              $report.Add("- UABEA was attempted on candidate AssetBundle and SerializedFile inputs; logs preserve unsupported or corrupt input results.")
+              $report.Add("- Cpp2IL, Il2CppDumper and Il2CppInspector require IL2CPP native binaries plus global metadata; they are skipped for Mono builds.")
+              $report.Add("- Il2CppInspector 2021.1 is discontinued and is used only as a legacy comparison. Cpp2IL and Il2CppDumper are the preferred IL2CPP passes.")
+              $report.Add("- This supplemental output does not overwrite or replace the AssetRipper or UnityRift artifacts.")
+            } catch {
+              $report.Add("")
+              $report.Add("## Recovery error")
+              $report.Add("")
+              $report.Add(($_ | Out-String))
+            }
+            $report | Set-Content -LiteralPath (Join-Path $root "DEEP-RECOVERY-REPORT.md") -Encoding utf8
+            $globalReport.Add("## $($spec.Version)")
+            $globalReport.Add("")
+            foreach ($line in $report) { $globalReport.Add($line) }
+            $globalReport.Add("")
+          }
+          $globalReport | Set-Content -LiteralPath "deep-recovery/DEEP-RECOVERY-ALL-VERSIONS.md" -Encoding utf8
+          Get-ChildItem -LiteralPath "deep-recovery" -Recurse -File |
+            Select-Object FullName,Length |
+            Export-Csv -NoTypeInformation -Encoding utf8 -Path "deep-recovery/FILE-INVENTORY.csv"
+
+      - name: Upload supplemental deep recovery
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Deep-Recovery-UABEA-IL2CPP
+          path: deep-recovery/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 30
