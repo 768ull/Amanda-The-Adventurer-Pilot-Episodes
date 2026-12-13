@@ -125,6 +125,9 @@ jobs:
               xdotool windowactivate --sync "$WINDOW"
               xdotool key --clearmodifiers space
               sleep 3
+              # scrot adds _000 when the destination already exists. Remove
+              # the failed first capture so the fallback becomes the canonical file.
+              rm -f "$OUT/$VERSION-02-exploration"*.png
               scrot "$OUT/$VERSION-02-exploration.png"
               DIFF="$(compare -metric AE "$OUT/$VERSION-01-start-menu.png" "$OUT/$VERSION-02-exploration.png" null: 2>&1 || true)"
               PIXELS="${DIFF%% *}"
@@ -193,7 +196,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Amanda-Linux-VM-Captures-${{ matrix.version }}
-          path: test-results/linux-vm/*
+          path: |
+            test-results/linux-vm/${{ matrix.version }}-*.png
+            test-results/linux-vm/${{ matrix.version }}-runtime.log
+            test-results/linux-vm/${{ matrix.version }}-openbox.log
           if-no-files-found: error
           retention-days: 30
 
@@ -208,6 +214,13 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Clear old screenshot set before collecting this run
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results/linux-vm
+          rm -f test-results/linux-vm/*
 
       - name: Download screenshots from all Ubuntu VM jobs
         uses: actions/download-artifact@v4
