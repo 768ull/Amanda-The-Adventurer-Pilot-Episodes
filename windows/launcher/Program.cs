@@ -519,6 +519,8 @@ internal sealed class Menu : Form
             // Keep the launcher alive but hidden. If Unity exits or crashes, the user returns here.
             Hide();
             ReleaseImages();
+            noiseTexture?.Dispose();
+            noiseTexture = null;
         }
         catch (Exception ex)
         {
@@ -526,9 +528,11 @@ internal sealed class Menu : Form
             gameProcess?.Dispose();
             gameProcess = null;
             LoadImages();
+            RegenerateNoiseTexture();
             timer.Start();
             Show();
             Activate();
+            if (musicEnabled) StartMusic();
             MessageBox.Show($"Não consegui iniciar Amanda {version}.\n\n{ex.Message}\n\nRegistro:\n{logPath}",
                 Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
@@ -539,8 +543,11 @@ internal sealed class Menu : Form
         int exitCode = -1;
         try { exitCode = process.ExitCode; } catch { }
         TimeSpan runtime = DateTime.UtcNow - started;
+        string? playerLog = FindRecentUnityPlayerLog(started);
 
         WriteLog($"Game process ended: {version}; ExitCode={exitCode}; Runtime={runtime.TotalSeconds:0.0}s; EXE={exe}");
+        if (playerLog != null)
+            WriteLog("Unity Player.log: " + playerLog + Environment.NewLine + ReadLastLines(playerLog, 45));
 
         try
         {
@@ -555,6 +562,7 @@ internal sealed class Menu : Form
                 gameProcess?.Dispose();
                 gameProcess = null;
                 LoadImages();
+                RegenerateNoiseTexture();
                 WindowState = FormWindowState.Maximized;
                 TopMost = false;
                 timer.Start();
@@ -578,6 +586,41 @@ internal sealed class Menu : Form
         catch (Exception ex)
         {
             WriteLog("Could not restore menu after game exit: " + ex);
+        }
+    }
+
+    private static string? FindRecentUnityPlayerLog(DateTime started)
+    {
+        try
+        {
+            string localLow = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "AppData", "LocalLow");
+            if (!Directory.Exists(localLow))
+                return null;
+
+            return Directory.EnumerateFiles(localLow, "Player.log", SearchOption.AllDirectories)
+                .Select(path => new FileInfo(path))
+                .Where(info => info.Exists && info.LastWriteTimeUtc >= started.AddSeconds(-2))
+                .OrderByDescending(info => info.LastWriteTimeUtc)
+                .Select(info => info.FullName)
+                .FirstOrDefault();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string ReadLastLines(string path, int count)
+    {
+        try
+        {
+            return string.Join(Environment.NewLine, File.ReadLines(path).TakeLast(count));
+        }
+        catch (Exception ex)
+        {
+            return "Could not read Player.log: " + ex.Message;
         }
     }
 
