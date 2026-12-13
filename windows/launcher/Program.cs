@@ -57,6 +57,8 @@ internal sealed class Menu : Form
         timer.Tick += (_, _) =>
         {
             RegenerateNoiseTexture();
+            if (musicEnabled)
+                MciAudio.EnsureLoop();
             Invalidate();
         };
         timer.Start();
@@ -443,7 +445,7 @@ internal sealed class Menu : Form
 
         try
         {
-            int error = MciAudio.OpenAndPlay(path, 440);
+            int error = MciAudio.OpenAndPlay(path);
             if (error != 0)
                 WriteLog($"MCI could not start menu music. Error={error}, file={path}");
         }
@@ -645,35 +647,55 @@ internal sealed class Menu : Form
     private static class MciAudio
     {
         private const string Alias = "AmandaMenuMusic";
+        private static bool opened;
 
         [DllImport("winmm.dll", EntryPoint = "mciSendStringW", CharSet = CharSet.Unicode)]
         private static extern int MciSendString(string command, StringBuilder? returnValue,
             int returnLength, IntPtr callback);
 
-        public static int OpenAndPlay(string path, int volume)
+        public static int OpenAndPlay(string path)
         {
             StopAndClose();
+
             int open = MciSendString(
                 $"open \"{path}\" type waveaudio alias {Alias}", null, 0, IntPtr.Zero);
             if (open != 0)
                 return open;
 
-            int setVolume = MciSendString(
-                $"setaudio {Alias} volume to {Math.Clamp(volume, 0, 1000)}", null, 0, IntPtr.Zero);
-            if (setVolume != 0)
-            {
-                StopAndClose();
-                return setVolume;
-            }
-
-            int play = MciSendString($"play {Alias} repeat", null, 0, IntPtr.Zero);
+            opened = true;
+            int play = MciSendString($"play {Alias}", null, 0, IntPtr.Zero);
             if (play != 0)
                 StopAndClose();
+
             return play;
+        }
+
+        // Waveform-audio MCI does not support the digital-video repeat flag.
+        // Poll the playback mode and rewind/restart as soon as the WAV ends.
+        public static void EnsureLoop()
+        {
+            if (!opened)
+                return;
+
+            var mode = new StringBuilder(64);
+            int status = MciSendString($"status {Alias} mode", mode, mode.Capacity, IntPtr.Zero);
+            if (status != 0)
+                return;
+
+            if (!string.Equals(mode.ToString().Trim(), "playing", StringComparison.OrdinalIgnoreCase))
+            {
+                int seek = MciSendString($"seek {Alias} to start", null, 0, IntPtr.Zero);
+                if (seek == 0)
+                    _ = MciSendString($"play {Alias}", null, 0, IntPtr.Zero);
+            }
         }
 
         public static void StopAndClose()
         {
+            if (!opened)
+                return;
+
+            opened = false;
             _ = MciSendString($"stop {Alias}", null, 0, IntPtr.Zero);
             _ = MciSendString($"close {Alias}", null, 0, IntPtr.Zero);
         }
