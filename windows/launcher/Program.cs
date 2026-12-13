@@ -1,5 +1,11 @@
+using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
 
 namespace AmandaLauncher;
 
@@ -29,6 +35,7 @@ internal sealed class Menu : Form
         timer.Start();
         KeyDown += HandleKeys;
         MouseClick += HandleMouse;
+        MouseMove += HandleMouseMove;
         FormClosed += (_, _) => { timer.Stop(); tv?.Dispose(); amanda?.Dispose(); };
     }
 
@@ -37,6 +44,7 @@ internal sealed class Menu : Form
         base.OnPaint(e);
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         if (tv != null) g.DrawImage(tv, ClientRectangle);
         else
         {
@@ -76,7 +84,11 @@ internal sealed class Menu : Form
             int iconSize = Math.Min(cardW - 35, cardH / 2);
             Rectangle iconRect = new(rect.X + (cardW - iconSize) / 2, rect.Y + 28, iconSize, iconSize);
             if (amanda != null) g.DrawImage(amanda, iconRect);
-            else g.DrawString("A", new Font("Arial", 64, FontStyle.Bold), Brushes.White, iconRect, center);
+            else
+            {
+                using var fallbackFont = new Font("Arial", 64, FontStyle.Bold);
+                g.DrawString("A", fallbackFont, Brushes.White, iconRect, center);
+            }
             g.DrawString(versions[i], cardFont, Brushes.White, new Rectangle(rect.X, rect.Y + cardH - 80, cardW, 40), center);
             g.DrawString("PILOT EPISODE", small, Brushes.LightBlue, new Rectangle(rect.X, rect.Y + cardH - 42, cardW, 25), center);
         }
@@ -109,9 +121,26 @@ internal sealed class Menu : Form
         else if (e.KeyCode == Keys.Left || e.KeyCode == Keys.A) selected = (selected + 4) % 5;
         else if (e.KeyCode == Keys.Right || e.KeyCode == Keys.D) selected = (selected + 1) % 5;
         else if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) Launch();
-        else if (e.KeyCode >= Keys.D1 && e.KeyCode <= Keys.D5) { selected = e.KeyCode - Keys.D1; Launch(); }
+        else if ((int)e.KeyCode >= (int)Keys.D1 && (int)e.KeyCode <= (int)Keys.D5)
+        {
+            selected = (int)e.KeyCode - (int)Keys.D1;
+            Launch();
+        }
         else if (e.KeyCode == Keys.Escape) Close();
         Invalidate();
+    }
+
+    private void HandleMouseMove(object? sender, MouseEventArgs e)
+    {
+        for (int i = 0; i < cards.Count; i++)
+        {
+            if (cards[i].Contains(e.Location) && selected != i)
+            {
+                selected = i;
+                Invalidate();
+                break;
+            }
+        }
     }
 
     private void HandleMouse(object? sender, MouseEventArgs e)
