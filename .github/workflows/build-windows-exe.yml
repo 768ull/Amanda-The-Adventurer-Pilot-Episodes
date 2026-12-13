@@ -1,0 +1,137 @@
+name: Build Amanda Windows EXE
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "windows/**"
+      - ".github/workflows/build-windows-exe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-installer:
+    name: Build Windows installer
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Download latest game package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $releaseUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/Amanda"
+          $release = Invoke-RestMethod -Uri $releaseUrl -Headers @{ "User-Agent" = "Amanda-Windows-Builder" }
+          $asset = $release.assets | Where-Object { $_.name -eq "Amanda.V1.4.2.zip" } | Select-Object -First 1
+          if (-not $asset) {
+            throw "The release asset Amanda.V1.4.2.zip was not found."
+          }
+
+          $zipPath = Join-Path $env:RUNNER_TEMP "Amanda.V1.4.2.zip"
+          Write-Host "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB, 1)) MB)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers @{ "User-Agent" = "Amanda-Windows-Builder" }
+
+          $payload = Join-Path $env:GITHUB_WORKSPACE "payload"
+          if (Test-Path $payload) {
+            Remove-Item $payload -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $payload -Force | Out-Null
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $payload -Force
+
+          $executables = Get-ChildItem -LiteralPath $payload -Recurse -File -Filter "*.exe" |
+            Where-Object {
+              $n = $_.BaseName.ToLowerInvariant()
+              $n -notmatch "unitycrashhandler|crashreportclient|crashpad_handler|ue4prereqsetup|easyanticheat|eaclauncher|unins|uninstall|vcredist|vc_redist|dxsetup|dotnet|^setup$" -and
+              $_.FullName -notmatch "[\\/](redist|redistributable|prerequisites|directx|__installer)[\\/]"
+            }
+
+          if (-not $executables -or $executables.Count -eq 0) {
+            throw "No game .exe files were found in Amanda.V1.4.2.zip. The installer was not created."
+          }
+
+          $output = Join-Path $env:GITHUB_WORKSPACE "output"
+          New-Item -ItemType Directory -Path $output -Force | Out-Null
+          $inventory = $executables | ForEach-Object {
+            [System.IO.Path]::GetRelativePath($payload, $_.FullName)
+          }
+          $inventory | Set-Content -LiteralPath (Join-Path $output "game-executables.txt") -Encoding utf8
+
+          "## Windows package inspection" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "Found **$($executables.Count)** game executable(s) in `Amanda.V1.4.2.zip`:" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $inventory | ForEach-Object { "- `$_`" } | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Publish self-contained game launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          dotnet publish windows/launcher/AmandaLauncher.csproj `
+            --configuration Release `
+            --runtime win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            --output windows/launcher/publish
+          if ($LASTEXITCODE -ne 0) {
+            throw "The Windows launcher build failed."
+          }
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup installation failed."
+          }
+
+      - name: Create the single-file EXE installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup compiler was not found at $iscc"
+          }
+
+          New-Item -ItemType Directory -Path output -Force | Out-Null
+          & $iscc "windows\AmandaSetup.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup failed to create the installer."
+          }
+
+          $installer = "output\Amanda-Windows-Setup.exe"
+          if (-not (Test-Path $installer)) {
+            throw "The expected installer was not produced."
+          }
+          Write-Host "Created $installer ($([math]::Round((Get-Item $installer).Length / 1MB, 1)) MB)"
+
+      - name: Upload installer and inspection report
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Windows-Setup
+          path: |
+            output/Amanda-Windows-Setup.exe
+            output/game-executables.txt
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Publish installer as a GitHub Release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: Amanda-Windows-Setup-v1.0
+          name: Amanda - Instalador para Windows
+          target_commitish: ${{ github.sha }}
+          draft: false
+          prerelease: false
+          files: output/Amanda-Windows-Setup.exe
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
