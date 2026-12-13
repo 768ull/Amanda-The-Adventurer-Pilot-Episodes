@@ -8,5 +8,6 @@
     <Nullable>enable</Nullable>
     <AssemblyName>AmandaLauncher</AssemblyName>
     <RootNamespace>AmandaLauncher</RootNamespace>
+    <ApplicationIcon>Assets\Amanda.ico</ApplicationIcon>
   </PropertyGroup>
 </Project>
