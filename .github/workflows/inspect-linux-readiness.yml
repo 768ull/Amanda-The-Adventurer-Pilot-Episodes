@@ -1,0 +1,183 @@
+name: Inspect Linux native readiness
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/inspect-linux-readiness.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  inspect-packages:
+    name: Inspect game packages for a real Linux port
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download and inspect the five original ZIP packages
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $releaseUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/Amanda"
+          $release = Invoke-RestMethod -Uri $releaseUrl -Headers @{ "User-Agent" = "Amanda-Linux-Readiness-Inspector" }
+
+          $packageNames = @(
+            "Amanda.v1.zip",
+            "Amanda.v1.1.zip",
+            "Amanda.v1.2.zip",
+            "Amanda.V1.3.zip",
+            "Amanda.V1.4.2.zip"
+          )
+
+          $payloadRoot = Join-Path $env:RUNNER_TEMP "amanda-linux-inspection"
+          $reportDir = Join-Path $env:GITHUB_WORKSPACE "linux-diagnostics"
+          New-Item -ItemType Directory -Path $payloadRoot -Force | Out-Null
+          New-Item -ItemType Directory -Path $reportDir -Force | Out-Null
+
+          $report = [System.Collections.Generic.List[string]]::new()
+          $report.Add("# Amanda pilot packages — Linux native readiness report")
+          $report.Add("")
+          $report.Add("Inspection date: $([DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss')) UTC")
+          $report.Add("")
+          $report.Add("This report examines the supplied Windows ZIP packages. It does not execute any game files.")
+          $report.Add("")
+
+          foreach ($packageName in $packageNames) {
+            $asset = $release.assets | Where-Object { $_.name -ceq $packageName } | Select-Object -First 1
+            if (-not $asset) { throw "Missing original package: $packageName" }
+
+            $folder = [IO.Path]::GetFileNameWithoutExtension($packageName)
+            $zipPath = Join-Path $env:RUNNER_TEMP $packageName
+            $extractPath = Join-Path $payloadRoot $folder
+
+            Write-Host "Downloading $packageName ($([math]::Round($asset.size / 1MB, 1)) MB)"
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers @{ "User-Agent" = "Amanda-Linux-Readiness-Inspector" }
+            New-Item -ItemType Directory -Path $extractPath -Force | Out-Null
+            Expand-Archive -LiteralPath $zipPath -DestinationPath $extractPath -Force
+
+            $files = @(Get-ChildItem -LiteralPath $extractPath -Recurse -File)
+            $executables = @($files | Where-Object { $_.Extension -ieq ".exe" })
+            $unityPlayer = @($files | Where-Object { $_.Name -ieq "UnityPlayer.dll" })
+            $gameAssembly = @($files | Where-Object { $_.Name -ieq "GameAssembly.dll" })
+            $monoAssembly = @($files | Where-Object { $_.Name -ieq "Assembly-CSharp.dll" })
+            $unityManagers = @($files | Where-Object { $_.Name -ieq "globalgamemanagers" })
+            $unrealPaks = @($files | Where-Object { $_.Extension -ieq ".pak" })
+            $godotPcks = @($files | Where-Object { $_.Extension -ieq ".pck" })
+            $linuxBinaries = @($files | Where-Object {
+              $_.Extension -ieq ".so" -or $_.Name -match '\.(x86_64|x86)$' -or $_.Name -match '^(UnityPlayer|GameAssembly)\.so$'
+            })
+            $linuxScripts = @($files | Where-Object { $_.Extension -ieq ".sh" })
+            $video = @($files | Where-Object {
+              $_.Extension -in @(".mp4", ".webm", ".ogv", ".ogg", ".mov", ".avi", ".wmv", ".mkv", ".bik", ".bk2", ".mpg", ".mpeg")
+            })
+            $projectRoots = @()
+            foreach ($file in $files) {
+              $dir = $file.Directory
+              while ($null -ne $dir) {
+                $assets = Join-Path $dir.FullName "Assets"
+                $settings = Join-Path $dir.FullName "ProjectSettings"
+                $packages = Join-Path $dir.FullName "Packages"
+                if ((Test-Path $assets) -and (Test-Path $settings) -and (Test-Path $packages)) {
+                  if ($projectRoots -notcontains $dir.FullName) { $projectRoots += $dir.FullName }
+                  break
+                }
+                $dir = $dir.Parent
+              }
+            }
+
+            $likelyEngine = "Not identified from common engine markers"
+            if ($unityPlayer.Count -gt 0 -or $unityManagers.Count -gt 0) {
+              $likelyEngine = "Unity standalone Windows build"
+            } elseif ($unrealPaks.Count -gt 0) {
+              $likelyEngine = "Possibly Unreal Engine (PAK archives found)"
+            } elseif ($godotPcks.Count -gt 0) {
+              $likelyEngine = "Possibly Godot (PCK archive found)"
+            }
+
+            $report.Add("## $packageName")
+            $report.Add("")
+            $report.Add("- Extracted files: $($files.Count)")
+            $report.Add("- Candidate Windows executables: $($executables.Count)")
+            $report.Add("- Engine indicators: $likelyEngine")
+            $report.Add("- UnityPlayer.dll: $($unityPlayer.Count)")
+            $report.Add("- Unity globalgamemanagers: $($unityManagers.Count)")
+            $report.Add("- GameAssembly.dll (Unity IL2CPP indicator): $($gameAssembly.Count)")
+            $report.Add("- Assembly-CSharp.dll (Unity managed game code indicator): $($monoAssembly.Count)")
+            $report.Add("- Unreal .pak files: $($unrealPaks.Count)")
+            $report.Add("- Godot .pck files: $($godotPcks.Count)")
+            $report.Add("- Linux .so / x86_64 / x86 player files: $($linuxBinaries.Count)")
+            $report.Add("- Linux shell launchers: $($linuxScripts.Count)")
+            $report.Add("- Candidate video/media files: $($video.Count)")
+            $report.Add("- Unity editor project roots (Assets + Packages + ProjectSettings): $($projectRoots.Count)")
+            if ($executables.Count -gt 0) {
+              $report.Add("")
+              $report.Add("Windows executable names:")
+              foreach ($exe in $executables) {
+                $relative = [IO.Path]::GetRelativePath($extractPath, $exe.FullName)
+                $report.Add("- `"$relative`" ($([math]::Round($exe.Length / 1MB, 1)) MB)")
+              }
+            }
+            if ($video.Count -gt 0) {
+              $report.Add("")
+              $report.Add("Media files (first 40):")
+              foreach ($media in ($video | Select-Object -First 40)) {
+                $relative = [IO.Path]::GetRelativePath($extractPath, $media.FullName)
+                $report.Add("- $relative ($([math]::Round($media.Length / 1MB, 2)) MB)")
+              }
+            }
+            if ($projectRoots.Count -gt 0) {
+              $report.Add("")
+              $report.Add("Possible source project directories:")
+              foreach ($root in $projectRoots) { $report.Add("- $root") }
+            }
+            $report.Add("")
+          }
+
+          $report.Add("## Porting conclusion")
+          $report.Add("")
+          $report.Add("A native Linux build requires a Linux game player produced by the original engine or a genuine port of the game code. An AppImage, Flatpak, Snap, DEB, or RPM is only the delivery container; none converts a Windows PE executable into a Linux ELF executable.")
+          $report.Add("")
+
+          $reportPath = Join-Path $reportDir "linux-native-readiness.md"
+          $report | Set-Content -LiteralPath $reportPath -Encoding utf8
+          $report | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          $content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($report -join "`n")))
+          $apiUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/contents/linux-diagnostics/linux-native-readiness.md"
+          $headers = @{
+            "Authorization" = "Bearer $env:GH_TOKEN"
+            "Accept" = "application/vnd.github+json"
+            "User-Agent" = "Amanda-Linux-Readiness-Inspector"
+            "X-GitHub-Api-Version" = "2022-11-28"
+          }
+
+          $existingSha = $null
+          try {
+            $existing = Invoke-RestMethod -Uri $apiUrl -Headers $headers -Method Get
+            $existingSha = $existing.sha
+          } catch {
+            if ($_.Exception.Response.StatusCode.value__ -ne 404) { throw }
+          }
+
+          $body = @{
+            message = "Add automated Linux native readiness report"
+            content = $content
+            branch = "main"
+          }
+          if ($existingSha) { $body.sha = $existingSha }
+          $json = $body | ConvertTo-Json -Depth 5
+          Invoke-RestMethod -Uri $apiUrl -Headers $headers -Method Put -Body $json -ContentType "application/json" | Out-Null
+
+      - name: Upload the diagnostic report
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Linux-Native-Readiness
+          path: linux-diagnostics/linux-native-readiness.md
+          if-no-files-found: error
