@@ -11,7 +11,7 @@ on:
 
 permissions:
   actions: read
-  contents: read
+  contents: write
 
 concurrency:
   group: amanda-godot-linux
@@ -168,3 +168,33 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+
+      - name: Publish Godot Linux prototype in GitHub Versions
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: Amanda-Godot-Linux-Prototype-v1
+          name: Amanda — Protótipo Godot para Linux v1
+          target_commitish: main
+          draft: false
+          prerelease: true
+          make_latest: false
+          generate_release_notes: false
+          body: |
+            ## Amanda — Protótipo Linux (Godot)
+
+            Esta é uma versão de testes separada dos instaladores Windows e dos arquivos originais do repositório.
+
+            - Plataforma: Linux x86_64
+            - Motor: Godot 4.8 Standard
+            - Renderizador: Compatibility
+            - Pacote: Amanda-Godot-Linux-x86_64.tar.gz
+
+            Para executar: extraia o arquivo, dê permissão de execução ao binário com
+            `chmod +x Amanda-Godot-Linux.x86_64` e inicie-o no Linux.
+
+            **Aviso:** esta é uma reconstrução em estágio de protótipo. Ainda não contém a campanha completa, todas as cenas, animações, vídeos e lógica original.
+          files: |
+            dist/Amanda-Godot-Linux-x86_64.tar.gz
+            dist/BUILD-REPORT.md
+          fail_on_unmatched_files: true
+          overwrite_files: true
