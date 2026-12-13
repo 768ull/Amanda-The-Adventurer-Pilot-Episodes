@@ -184,17 +184,17 @@ def extract_menu_music() -> dict:
     except (wave.Error, EOFError):
         source_params = {}
 
-    if is_pcm_wav:
-        shutil.copyfile(source_audio, output_audio)
-    else:
-        command = [
-            ffmpeg, "-hide_banner", "-loglevel", "error",
-            "-i", str(source_audio), "-vn", "-ac", "2", "-ar", "48000",
-            "-c:a", "pcm_s16le", "-y", str(output_audio)
-        ]
-        process = subprocess.run(command, capture_output=True, text=True)
-        if process.returncode != 0:
-            raise RuntimeError(f"Could not convert the original music to PCM WAV:\n{process.stderr[-3000:]}")
+    # Attenuate the original track to a medium level and normalize it to PCM
+    # so Windows' waveform-audio device can play it without a volume API.
+    command = [
+        ffmpeg, "-hide_banner", "-loglevel", "error",
+        "-i", str(source_audio), "-vn", "-af", "volume=0.44",
+        "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le",
+        "-y", str(output_audio)
+    ]
+    process = subprocess.run(command, capture_output=True, text=True)
+    if process.returncode != 0:
+        raise RuntimeError(f"Could not convert the original music to medium-volume PCM WAV:\n{process.stderr[-3000:]}")
 
     with wave.open(str(output_audio), "rb") as wav:
         duration = wav.getnframes() / wav.getframerate()
@@ -218,7 +218,7 @@ def extract_menu_music() -> dict:
         "installed_file": str(output_audio),
         "installed_file_size_bytes": output_audio.stat().st_size,
         "installed_wav_details": details,
-        "playback": "looped in the launcher at 44% system MCI volume; M toggles it",
+        "playback": "original track attenuated to 44% PCM volume; MCI waveform audio is restarted at end-of-file; M toggles it",
     }
 
 
