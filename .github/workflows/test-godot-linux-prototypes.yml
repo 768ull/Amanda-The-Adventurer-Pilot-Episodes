@@ -1,0 +1,219 @@
+name: Test Amanda Godot Linux prototypes in Ubuntu VMs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: amanda-godot-linux-vm-tests
+  cancel-in-progress: false
+
+jobs:
+  run-prototypes:
+    name: Run Amanda ${{ matrix.version }} in Ubuntu
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["v1", "v1.1", "v1.2", "v1.3", "v1.4.2"]
+    steps:
+      - name: Checkout repository for test results
+        uses: actions/checkout@v4
+
+      - name: Install virtual display and input automation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xdotool scrot libgl1-mesa-dri libglx-mesa0
+
+      - name: Download and extract the individual Linux prototype
+        env:
+          VERSION: ${{ matrix.version }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="Amanda-Godot-Linux-$VERSION"
+          ARCHIVE="$RUNNER_TEMP/amanda-$VERSION.tar.gz"
+          curl -fL --retry 4 --retry-delay 2 \
+            "https://github.com/$REPOSITORY/releases/download/$TAG/Amanda-Godot-Linux-$VERSION-x86_64.tar.gz" \
+            -o "$ARCHIVE"
+          mkdir -p "$RUNNER_TEMP/amanda-$VERSION"
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP/amanda-$VERSION"
+          BIN="$(find "$RUNNER_TEMP/amanda-$VERSION" -type f -name "Amanda-Godot-Linux-$VERSION.x86_64" -print -quit)"
+          test -n "$BIN"
+          test -s "$BIN"
+          chmod +x "$BIN"
+          file "$BIN"
+          echo "AMANDA_BIN=$BIN" >> "$GITHUB_ENV"
+
+      - name: Launch the game, move and interact with the television
+        env:
+          VERSION: ${{ matrix.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/test-results/linux-vm"
+          mkdir -p "$OUT"
+          LOG="$OUT/$VERSION-runtime.log"
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export GALLIUM_DRIVER=llvmpipe
+          export MESA_GL_VERSION_OVERRIDE=3.3
+          export MESA_GLSL_VERSION_OVERRIDE=330
+
+          xvfb-run -a -s "-screen 0 1280x720x24" bash -euo pipefail -c '
+            BIN="$1"
+            LOG="$2"
+            OUT="$3"
+            VERSION="$4"
+
+            "$BIN" >"$LOG" 2>&1 &
+            GAME_PID=$!
+            cleanup() {
+              kill "$GAME_PID" 2>/dev/null || true
+              wait "$GAME_PID" 2>/dev/null || true
+            }
+            trap cleanup EXIT
+
+            WINDOW=""
+            for attempt in $(seq 1 50); do
+              if ! kill -0 "$GAME_PID" 2>/dev/null; then
+                echo "Amanda $VERSION exited before creating its window."
+                cat "$LOG"
+                exit 1
+              fi
+              WINDOW="$(xdotool search --onlyvisible --name "Amanda" 2>/dev/null | head -n 1 || true)"
+              if [ -n "$WINDOW" ]; then break; fi
+              sleep 1
+            done
+            if [ -z "$WINDOW" ]; then
+              echo "No visible Amanda window was created."
+              cat "$LOG"
+              xwininfo -root -tree || true
+              exit 1
+            fi
+
+            xdotool windowfocus --sync "$WINDOW"
+            sleep 3
+            scrot "$OUT/$VERSION-01-start-menu.png"
+
+            # The start button is centered in the 1280x720 title screen.
+            xdotool mousemove --window "$WINDOW" 640 400 click --clearmodifiers 1
+            sleep 3
+            scrot "$OUT/$VERSION-02-exploration.png"
+
+            # Walk toward the television stand, then press E to interact.
+            xdotool keydown w
+            sleep 2.8
+            xdotool keyup w
+            sleep 0.7
+            xdotool key e
+            sleep 2.5
+            scrot "$OUT/$VERSION-03-tv-interaction.png"
+
+            # Close the library with Escape; this also checks keyboard response.
+            xdotool key Escape
+            sleep 1.5
+            scrot "$OUT/$VERSION-04-after-escape.png"
+
+            if ! kill -0 "$GAME_PID" 2>/dev/null; then
+              echo "Amanda $VERSION stopped unexpectedly during interaction."
+              cat "$LOG"
+              exit 1
+            fi
+            echo "VM_INTERACTION_TEST_COMPLETED version=$VERSION window=$WINDOW"
+          ' _ "$AMANDA_BIN" "$LOG" "$OUT" "$VERSION"
+
+      - name: Check runtime log for engine or script errors
+        env:
+          VERSION: ${{ matrix.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOG="test-results/linux-vm/$VERSION-runtime.log"
+          if grep -E "SCRIPT ERROR:|Parse Error:|ERROR:" "$LOG"; then
+            echo "Godot reported an error during Amanda $VERSION VM testing."
+            exit 1
+          fi
+          test -s "test-results/linux-vm/$VERSION-01-start-menu.png"
+          test -s "test-results/linux-vm/$VERSION-02-exploration.png"
+          test -s "test-results/linux-vm/$VERSION-03-tv-interaction.png"
+          test -s "test-results/linux-vm/$VERSION-04-after-escape.png"
+
+      - name: Upload screenshots and runtime log for this version
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Linux-VM-Captures-${{ matrix.version }}
+          path: test-results/linux-vm/*
+          if-no-files-found: error
+          retention-days: 30
+
+  collect-and-save:
+    name: Collect screenshots and save them in the repository
+    needs: run-prototypes
+    if: always() && needs.run-prototypes.result != 'cancelled'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download screenshots from all Ubuntu VM jobs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: Amanda-Linux-VM-Captures-*
+          path: test-results/linux-vm
+          merge-multiple: true
+
+      - name: Create visual contact sheets
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y imagemagick
+          cd test-results/linux-vm
+          for state in 01-start-menu 02-exploration 03-tv-interaction 04-after-escape; do
+            files=()
+            for version in v1 v1.1 v1.2 v1.3 v1.4.2; do
+              file="$version-$state.png"
+              if [ -s "$file" ]; then files+=("$file"); fi
+            done
+            if [ "${#files[@]}" -gt 0 ]; then
+              montage "${files[@]}" -set label '%f' -font DejaVu-Sans -pointsize 14 \
+                -geometry 640x360+8+8 -tile 2x "CONTACT-SHEET-$state.png"
+            fi
+          done
+          cat > README.md <<'EOF'
+          # Amanda — Linux VM test captures
+
+          These screenshots were captured from the five individual Godot Linux releases running in GitHub-hosted Ubuntu 22.04 virtual machines under Xvfb with software OpenGL (Mesa llvmpipe).
+
+          The automated input sequence clicks Start, holds W to move toward the television, presses E to interact, then presses Escape. Each version has four captures and a runtime log.
+          EOF
+          ls -lh
+
+      - name: Commit VM screenshots and logs to the repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add test-results/linux-vm
+          if git diff --cached --quiet; then
+            echo "No screenshot changes to commit."
+          else
+            git commit -m "Add Linux VM screenshots for all Amanda Godot prototypes"
+            git push
+          fi
+
+      - name: Upload the complete screenshot set
+        uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-Linux-VM-All-Screenshots
+          path: test-results/linux-vm/*
+          if-no-files-found: error
+          retention-days: 30
