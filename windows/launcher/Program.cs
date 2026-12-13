@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -28,6 +29,7 @@ internal sealed class Menu : Form
 
     private Image? tv;
     private Image? amanda;
+    private Bitmap? noiseTexture;
     private int selected;
     private bool musicEnabled = true;
     private Rectangle musicButton;
@@ -49,7 +51,12 @@ internal sealed class Menu : Form
         LoadSettings();
         LoadImages();
 
-        timer.Tick += (_, _) => Invalidate();
+        RegenerateNoiseTexture();
+        timer.Tick += (_, _) =>
+        {
+            RegenerateNoiseTexture();
+            Invalidate();
+        };
         timer.Start();
 
         KeyDown += HandleKeys;
@@ -60,6 +67,8 @@ internal sealed class Menu : Form
             timer.Stop();
             StopMusic();
             ReleaseImages();
+            noiseTexture?.Dispose();
+            noiseTexture = null;
             try { gameProcess?.Dispose(); } catch { }
         };
 
@@ -146,6 +155,41 @@ internal sealed class Menu : Form
         amanda = null;
     }
 
+    private void RegenerateNoiseTexture()
+    {
+        const int width = 320;
+        const int height = 180;
+        var next = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+        var bounds = new Rectangle(0, 0, width, height);
+        BitmapData data = next.LockBits(bounds, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            byte[] pixels = new byte[data.Stride * height];
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    int offset = y * data.Stride + x * 4;
+                    int level = random.Next(75, 256);
+                    pixels[offset] = (byte)level;
+                    pixels[offset + 1] = (byte)Math.Clamp(level * random.Next(55, 82) / 100, 0, 255);
+                    pixels[offset + 2] = (byte)Math.Clamp(level * random.Next(28, 48) / 100, 0, 255);
+                    pixels[offset + 3] = (byte)random.Next(8, 34);
+                }
+            }
+            Marshal.Copy(pixels, 0, data.Scan0, pixels.Length);
+        }
+        finally
+        {
+            next.UnlockBits(data);
+        }
+
+        Bitmap? previous = noiseTexture;
+        noiseTexture = next;
+        previous?.Dispose();
+    }
+
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
@@ -162,11 +206,18 @@ internal sealed class Menu : Form
             g.FillRectangle(gradient, ClientRectangle);
         }
 
-        // Soft tint and one shared brush keep the animated CRT noise inexpensive.
-        using (var shade = new SolidBrush(Color.FromArgb(34, 0, 0, 18)))
+        // A small animated blue-noise layer hides inpainted OSD zones and recreates CRT snow.
+        if (noiseTexture != null)
+        {
+            g.InterpolationMode = InterpolationMode.NearestNeighbor;
+            g.DrawImage(noiseTexture, ClientRectangle);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        }
+
+        using (var shade = new SolidBrush(Color.FromArgb(24, 0, 0, 18)))
             g.FillRectangle(shade, ClientRectangle);
 
-        using (var staticBrush = new SolidBrush(Color.FromArgb(26, 175, 220, 255)))
+        using (var staticBrush = new SolidBrush(Color.FromArgb(20, 175, 220, 255)))
         {
             int particles = Math.Clamp(Width * Height / 3200, 240, 720);
             for (int i = 0; i < particles; i++)
