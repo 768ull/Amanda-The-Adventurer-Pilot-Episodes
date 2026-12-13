@@ -25,16 +25,32 @@ var library_summary: Label
 var library_items: VBoxContainer
 
 var game_started: bool = false
+var recovery_manifest: Dictionary = {}
 
 
 func _ready() -> void:
 	_load_version_configuration()
+	_load_recovery_manifest()
 	add_to_group("game_root")
 	_configure_input_map()
 	_build_world()
 	_build_player()
 	_build_interface()
 	_refresh_recovery_index()
+
+
+func _load_recovery_manifest() -> void:
+	var manifest_path := "res://assets/recovery_manifest.json"
+	if not FileAccess.file_exists(manifest_path):
+		push_warning("Recovery manifest is missing from the exported package.")
+		return
+
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(manifest_path))
+	if typeof(parsed) != TYPE_DICTIONARY:
+		push_warning("Recovery manifest is invalid.")
+		return
+
+	recovery_manifest = parsed
 
 
 
@@ -172,6 +188,10 @@ func _build_player() -> void:
 	player.name = "Player"
 	player.set_script(PlayerController)
 	player.position = Vector3(0.0, 0.0, 3.3)
+	# The TV is on collision layer 2 so the interaction ray can detect it.
+	# Include that layer in the player's mask so movement cannot pass through it.
+	player.collision_layer = 1
+	player.collision_mask = 3
 
 	var capsule := CollisionShape3D.new()
 	var capsule_shape := CapsuleShape3D.new()
@@ -475,17 +495,37 @@ func _play_audio(resource_path: String) -> void:
 
 func _collect_files(folder_path: String) -> Array[String]:
 	var result: Array[String] = []
-	var directory := DirAccess.open(folder_path)
-	if directory == null:
+	var recovered_prefix := "res://assets/recovered/"
+	if not folder_path.begins_with(recovered_prefix):
 		return result
 
-	for file_name in directory.get_files():
-		if file_name.ends_with(".import"):
-			continue
-		result.append(folder_path.path_join(file_name))
+	# Exported PCK packages do not behave like ordinary directories for
+	# DirAccess enumeration. Read the build-time manifest instead.
+	var version_id := folder_path.substr(recovered_prefix.length())
+	var versions: Variant = recovery_manifest.get("versions", [])
+	if typeof(versions) != TYPE_ARRAY:
+		return result
 
-	for sub_directory in directory.get_directories():
-		result.append_array(_collect_files(folder_path.path_join(sub_directory)))
+	for version_entry in versions:
+		if typeof(version_entry) != TYPE_DICTIONARY:
+			continue
+		if str(version_entry.get("version", "")) != version_id:
+			continue
+
+		var records: Variant = version_entry.get("files", [])
+		if typeof(records) != TYPE_ARRAY:
+			return result
+
+		for record in records:
+			if typeof(record) != TYPE_DICTIONARY:
+				continue
+			var relative_path := str(record.get("path", ""))
+			if relative_path.is_empty():
+				continue
+			var resource_path := folder_path.path_join(relative_path)
+			if FileAccess.file_exists(resource_path) or ResourceLoader.exists(resource_path):
+				result.append(resource_path)
+		return result
 
 	return result
 
