@@ -8,7 +8,7 @@ const AUDIO_EXTENSIONS: Array[String] = ["wav", "ogg", "mp3"]
 const MODEL_EXTENSIONS: Array[String] = ["glb", "gltf", "obj", "fbx"]
 const VIDEO_EXTENSIONS: Array[String] = ["ogv", "webm", "mp4", "mkv"]
 
-var player: CharacterBody3D
+var player: AmandaPlayer
 var audio_player: AudioStreamPlayer
 var selected_version: String = "v1.4.2"
 
