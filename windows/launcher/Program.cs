@@ -5,6 +5,9 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
 using System.Windows.Forms;
 
 namespace AmandaLauncher;
@@ -14,9 +17,24 @@ internal sealed class Menu : Form
     private readonly string[] versions = ["v1", "v1.1", "v1.2", "v1.3", "v1.4.2"];
     private readonly List<Rectangle> cards = [];
     private readonly Random random = new();
-    private readonly System.Windows.Forms.Timer timer = new() { Interval = 100 };
-    private Image? tv, amanda;
+    private readonly System.Windows.Forms.Timer timer = new() { Interval = 140 };
+    private readonly string assetsDirectory = Path.Combine(AppContext.BaseDirectory, "Assets");
+    private readonly string settingsPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "AmandaPilotEpisodeCollections", "settings.json");
+    private readonly string logPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "AmandaPilotEpisodeCollections", "launcher.log");
+
+    private Image? tv;
+    private Image? amanda;
     private int selected;
+    private bool musicEnabled = true;
+    private Rectangle musicButton;
+    private Process? gameProcess;
+    private DateTime gameStartedAt;
+    private string? launchedVersion;
+    private string? launchedExecutable;
 
     public Menu()
     {
@@ -24,19 +42,108 @@ internal sealed class Menu : Form
         FormBorderStyle = FormBorderStyle.None;
         WindowState = FormWindowState.Maximized;
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.FromArgb(0, 8, 20);
+        BackColor = Color.FromArgb(0, 8, 35);
         DoubleBuffered = true;
         KeyPreview = true;
-        string assets = Path.Combine(AppContext.BaseDirectory, "Assets");
-        try { tv = Image.FromFile(Path.Combine(assets, "TV-Static.png")); } catch { }
-        try { amanda = Image.FromFile(Path.Combine(assets, "Amanda.png")); } catch { }
-        try { Icon = new Icon(Path.Combine(assets, "Amanda.ico")); } catch { }
+
+        LoadSettings();
+        LoadImages();
+
         timer.Tick += (_, _) => Invalidate();
         timer.Start();
+
         KeyDown += HandleKeys;
         MouseClick += HandleMouse;
         MouseMove += HandleMouseMove;
-        FormClosed += (_, _) => { timer.Stop(); tv?.Dispose(); amanda?.Dispose(); };
+        FormClosed += (_, _) =>
+        {
+            timer.Stop();
+            StopMusic();
+            ReleaseImages();
+            try { gameProcess?.Dispose(); } catch { }
+        };
+
+        if (musicEnabled)
+            StartMusic();
+    }
+
+    private void LoadSettings()
+    {
+        try
+        {
+            if (!File.Exists(settingsPath))
+                return;
+
+            var settings = JsonSerializer.Deserialize<MenuSettings>(File.ReadAllText(settingsPath));
+            if (settings == null)
+                return;
+
+            int index = Array.IndexOf(versions, settings.SelectedVersion);
+            if (index >= 0)
+                selected = index;
+
+            musicEnabled = settings.MusicEnabled;
+        }
+        catch (Exception ex)
+        {
+            WriteLog("Settings load failed: " + ex.Message);
+        }
+    }
+
+    private void SaveSettings()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
+            var settings = new MenuSettings
+            {
+                SelectedVersion = versions[selected],
+                MusicEnabled = musicEnabled
+            };
+            string temp = settingsPath + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(temp, settingsPath, true);
+        }
+        catch (Exception ex)
+        {
+            WriteLog("Settings save failed: " + ex.Message);
+        }
+    }
+
+    private void LoadImages()
+    {
+        try
+        {
+            tv?.Dispose();
+            tv = Image.FromFile(Path.Combine(assetsDirectory, "TV-Static.png"));
+        }
+        catch (Exception ex)
+        {
+            tv = null;
+            WriteLog("TV background load failed: " + ex.Message);
+        }
+
+        try
+        {
+            amanda?.Dispose();
+            amanda = Image.FromFile(Path.Combine(assetsDirectory, "Amanda.png"));
+        }
+        catch (Exception ex)
+        {
+            amanda = null;
+            WriteLog("Amanda icon load failed: " + ex.Message);
+        }
+
+        try { Icon = new Icon(Path.Combine(assetsDirectory, "Amanda.ico")); }
+        catch (Exception ex) { WriteLog("Window icon load failed: " + ex.Message); }
+    }
+
+    private void ReleaseImages()
+    {
+        tv?.Dispose();
+        tv = null;
+        amanda?.Dispose();
+        amanda = null;
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -45,24 +152,63 @@ internal sealed class Menu : Form
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        if (tv != null) g.DrawImage(tv, ClientRectangle);
+
+        if (tv != null)
+            g.DrawImage(tv, ClientRectangle);
         else
         {
-            using var gradient = new LinearGradientBrush(ClientRectangle, Color.Navy, Color.Black, 35);
+            using var gradient = new LinearGradientBrush(
+                ClientRectangle, Color.FromArgb(8, 28, 125), Color.FromArgb(0, 5, 35), 35);
             g.FillRectangle(gradient, ClientRectangle);
         }
-        using (var shade = new SolidBrush(Color.FromArgb(150, 0, 0, 12))) g.FillRectangle(shade, ClientRectangle);
-        for (int i = 0; i < Math.Max(150, Width * Height / 14000); i++)
+
+        // Soft tint and one shared brush keep the animated CRT noise inexpensive.
+        using (var shade = new SolidBrush(Color.FromArgb(34, 0, 0, 18)))
+            g.FillRectangle(shade, ClientRectangle);
+
+        using (var staticBrush = new SolidBrush(Color.FromArgb(26, 175, 220, 255)))
         {
-            using var pixel = new SolidBrush(Color.FromArgb(random.Next(15, 65), 175, 220, 255));
-            g.FillRectangle(pixel, random.Next(Width), random.Next(Height), random.Next(1, 4), 1);
+            int particles = Math.Clamp(Width * Height / 3200, 240, 720);
+            for (int i = 0; i < particles; i++)
+            {
+                int w = random.Next(1, 4);
+                int h = random.Next(1, 3);
+                g.FillRectangle(staticBrush, random.Next(Math.Max(1, Width - w)), random.Next(Math.Max(1, Height - h)), w, h);
+            }
         }
+
+        using (var scanline = new Pen(Color.FromArgb(15, 0, 8, 35), 1))
+        {
+            for (int y = 2; y < Height; y += 5)
+                g.DrawLine(scanline, 0, y, Width, y);
+        }
+
         using var title = new Font("Arial", Math.Clamp(Width / 35f, 27, 48), FontStyle.Bold);
         using var subtitle = new Font("Arial", 18, FontStyle.Bold);
-        using var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        g.DrawString("AMANDA THE ADVENTURE", title, Brushes.White, new Rectangle(20, Height / 12, Width - 40, 65), center);
-        g.DrawString("PILOT EPISODE COLLECTIONS", subtitle, Brushes.LightSkyBlue, new Rectangle(20, Height / 7, Width - 40, 40), center);
-        g.DrawString("ESCOLHA UMA VERSÃO", subtitle, Brushes.White, new Rectangle(20, Height / 4, Width - 40, 40), center);
+        using var center = new StringFormat
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center
+        };
+
+        g.DrawString("AMANDA THE ADVENTURE", title, Brushes.White,
+            new Rectangle(20, Height / 12, Width - 40, 65), center);
+        g.DrawString("PILOT EPISODE COLLECTIONS", subtitle, Brushes.LightSkyBlue,
+            new Rectangle(20, Height / 7, Width - 40, 40), center);
+        g.DrawString("ESCOLHA UMA VERSÃO", subtitle, Brushes.White,
+            new Rectangle(20, Height / 4, Width - 40, 40), center);
+
+        musicButton = new Rectangle(Math.Max(12, Width - 252), 26, 226, 44);
+        using (var musicPath = Rounded(musicButton, 12))
+        using (var musicFill = new SolidBrush(Color.FromArgb(205, 0, 20, 55)))
+        using (var musicOutline = new Pen(musicEnabled ? Color.Cyan : Color.SlateGray, 2))
+        using (var musicFont = new Font("Arial", 12, FontStyle.Bold))
+        {
+            g.FillPath(musicFill, musicPath);
+            g.DrawPath(musicOutline, musicPath);
+            g.DrawString(musicEnabled ? "♫ MÚSICA: LIGADA (M)" : "♫ MÚSICA: DESLIGADA (M)",
+                musicFont, Brushes.White, musicButton, center);
+        }
 
         cards.Clear();
         int gap = Math.Clamp(Width / 65, 12, 24);
@@ -70,43 +216,58 @@ internal sealed class Menu : Form
         int cardH = Math.Min(260, Height / 3);
         int left = (Width - (cardW * 5 + gap * 4)) / 2;
         int top = (Height - cardH) / 2;
+
         using var cardFont = new Font("Arial", 22, FontStyle.Bold);
         using var small = new Font("Arial", 12, FontStyle.Bold);
+
         for (int i = 0; i < versions.Length; i++)
         {
             Rectangle rect = new(left + i * (cardW + gap), top, cardW, cardH);
             cards.Add(rect);
+
             using var path = Rounded(rect, 16);
-            using var fill = new SolidBrush(i == selected ? Color.FromArgb(225, 5, 50, 78) : Color.FromArgb(195, 0, 12, 25));
-            using var outline = new Pen(i == selected ? Color.Cyan : Color.LightSlateGray, i == selected ? 4 : 2);
+            using var fill = new SolidBrush(i == selected
+                ? Color.FromArgb(225, 5, 50, 78)
+                : Color.FromArgb(195, 0, 12, 25));
+            using var outline = new Pen(i == selected ? Color.Cyan : Color.LightSlateGray,
+                i == selected ? 4 : 2);
+
             g.FillPath(fill, path);
             g.DrawPath(outline, path);
+
             int iconSize = Math.Min(cardW - 35, cardH / 2);
-            Rectangle iconRect = new(rect.X + (cardW - iconSize) / 2, rect.Y + 28, iconSize, iconSize);
-            if (amanda != null) g.DrawImage(amanda, iconRect);
+            Rectangle iconRect = new(
+                rect.X + (cardW - iconSize) / 2, rect.Y + 28, iconSize, iconSize);
+
+            if (amanda != null)
+                g.DrawImage(amanda, iconRect);
             else
             {
                 using var fallbackFont = new Font("Arial", 64, FontStyle.Bold);
                 g.DrawString("A", fallbackFont, Brushes.White, iconRect, center);
             }
-            g.DrawString(versions[i], cardFont, Brushes.White, new Rectangle(rect.X, rect.Y + cardH - 80, cardW, 40), center);
-            g.DrawString("PILOT EPISODE", small, Brushes.LightBlue, new Rectangle(rect.X, rect.Y + cardH - 42, cardW, 25), center);
+
+            g.DrawString(versions[i], cardFont, Brushes.White,
+                new Rectangle(rect.X, rect.Y + cardH - 80, cardW, 40), center);
+            g.DrawString("PILOT EPISODE", small, Brushes.LightBlue,
+                new Rectangle(rect.X, rect.Y + cardH - 42, cardW, 25), center);
         }
+
         using var footer = new Font("Arial", 13, FontStyle.Bold);
-        g.DrawString("← → SELECIONAR     ENTER INICIAR     F11 / ALT+ENTER MODO JANELA     ESC SAIR",
+        g.DrawString("← → SELECIONAR     ENTER INICIAR     M LIGAR/DESLIGAR MÚSICA     F11 JANELA     ESC SAIR",
             footer, Brushes.White, new Rectangle(10, Height - 55, Width - 20, 30), center);
     }
 
     private static GraphicsPath Rounded(Rectangle r, int radius)
     {
-        var p = new GraphicsPath();
+        var path = new GraphicsPath();
         int d = radius * 2;
-        p.AddArc(r.X, r.Y, d, d, 180, 90);
-        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        p.CloseFigure();
-        return p;
+        path.AddArc(r.X, r.Y, d, d, 180, 90);
+        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
     }
 
     private void HandleKeys(object? sender, KeyEventArgs e)
@@ -118,60 +279,283 @@ internal sealed class Menu : Form
             WindowState = full ? FormWindowState.Normal : FormWindowState.Maximized;
             TopMost = !full;
         }
-        else if (e.KeyCode == Keys.Left || e.KeyCode == Keys.A) selected = (selected + 4) % 5;
-        else if (e.KeyCode == Keys.Right || e.KeyCode == Keys.D) selected = (selected + 1) % 5;
-        else if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) Launch();
+        else if (e.KeyCode == Keys.Left || e.KeyCode == Keys.A ||
+                 e.KeyCode == Keys.Up)
+        {
+            selected = (selected + versions.Length - 1) % versions.Length;
+            SaveSettings();
+        }
+        else if (e.KeyCode == Keys.Right || e.KeyCode == Keys.D ||
+                 e.KeyCode == Keys.Down)
+        {
+            selected = (selected + 1) % versions.Length;
+            SaveSettings();
+        }
+        else if (e.KeyCode == Keys.M)
+        {
+            ToggleMusic();
+        }
+        else if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space)
+        {
+            Launch();
+        }
         else if ((int)e.KeyCode >= (int)Keys.D1 && (int)e.KeyCode <= (int)Keys.D5)
         {
             selected = (int)e.KeyCode - (int)Keys.D1;
+            SaveSettings();
             Launch();
         }
-        else if (e.KeyCode == Keys.Escape) Close();
+        else if (e.KeyCode == Keys.Escape)
+        {
+            Close();
+        }
+
         Invalidate();
+        e.Handled = true;
     }
 
+    // Hover only changes the cursor. A saved selection can only change after a click or key press.
     private void HandleMouseMove(object? sender, MouseEventArgs e)
     {
-        for (int i = 0; i < cards.Count; i++)
-        {
-            if (cards[i].Contains(e.Location) && selected != i)
-            {
-                selected = i;
-                Invalidate();
-                break;
-            }
-        }
+        bool clickable = musicButton.Contains(e.Location) || cards.Any(card => card.Contains(e.Location));
+        Cursor = clickable ? Cursors.Hand : Cursors.Default;
     }
 
     private void HandleMouse(object? sender, MouseEventArgs e)
     {
+        if (musicButton.Contains(e.Location))
+        {
+            ToggleMusic();
+            return;
+        }
+
         for (int i = 0; i < cards.Count; i++)
-            if (cards[i].Contains(e.Location)) { selected = i; Launch(); return; }
+        {
+            if (cards[i].Contains(e.Location))
+            {
+                selected = i;
+                SaveSettings();
+                Launch();
+                return;
+            }
+        }
+    }
+
+    private void ToggleMusic()
+    {
+        musicEnabled = !musicEnabled;
+        SaveSettings();
+
+        if (musicEnabled)
+            StartMusic();
+        else
+            StopMusic();
+
+        Invalidate();
+    }
+
+    private void StartMusic()
+    {
+        string path = Path.Combine(assetsDirectory, "Menu-Music.wav");
+        if (!musicEnabled || !File.Exists(path))
+        {
+            if (!File.Exists(path))
+                WriteLog("Menu music file not found: " + path);
+            return;
+        }
+
+        try
+        {
+            int error = MciAudio.OpenAndPlay(path, 440);
+            if (error != 0)
+                WriteLog($"MCI could not start menu music. Error={error}, file={path}");
+        }
+        catch (Exception ex)
+        {
+            WriteLog("Menu music start failed: " + ex);
+        }
+    }
+
+    private void StopMusic()
+    {
+        try { MciAudio.StopAndClose(); }
+        catch (Exception ex) { WriteLog("Menu music stop failed: " + ex.Message); }
     }
 
     private void Launch()
     {
-        string root = Path.Combine(AppContext.BaseDirectory, "Games", versions[selected]);
+        string version = versions[selected];
+        string root = Path.Combine(AppContext.BaseDirectory, "Games", version);
         string? exe = Directory.Exists(root)
-            ? Directory.EnumerateFiles(root, "*.exe", SearchOption.AllDirectories)
-                .Where(p => !Path.GetFileName(p).Contains("UnityCrashHandler", StringComparison.OrdinalIgnoreCase)
-                    && !Path.GetFileName(p).Contains("unins", StringComparison.OrdinalIgnoreCase)
-                    && !Path.GetFileName(p).Contains("setup", StringComparison.OrdinalIgnoreCase)
-                    && !Path.GetFileName(p).Contains("redist", StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(p => Path.GetFileNameWithoutExtension(p).Equals("Amanda The Adventurer", StringComparison.OrdinalIgnoreCase))
-                .ThenByDescending(p => new FileInfo(p).Length).FirstOrDefault()
+            ? Directory.EnumerateFiles(root, "Amanda The Adventurer.exe", SearchOption.AllDirectories)
+                .OrderByDescending(p => new FileInfo(p).Length)
+                .FirstOrDefault()
             : null;
+
         if (exe == null)
         {
-            MessageBox.Show($"Não encontrei o executável de Amanda {versions[selected]}.", Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show($"Não encontrei o executável original de Amanda {version}.",
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
+
+        string workingDirectory = Path.GetDirectoryName(exe)!;
+        string dataDirectory = Path.Combine(workingDirectory, "Amanda The Adventurer_Data");
+        if (!Directory.Exists(dataDirectory))
+        {
+            MessageBox.Show($"A pasta de dados da versão {version} não foi encontrada:\n{dataDirectory}",
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            WriteLog($"Missing Unity data directory for {version}: {dataDirectory}");
+            return;
+        }
+
         try
         {
-            Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = Path.GetDirectoryName(exe)!, UseShellExecute = true });
-            Close();
+            StopMusic();
+            timer.Stop();
+            TopMost = false;
+
+            launchedVersion = version;
+            launchedExecutable = exe;
+            gameStartedAt = DateTime.UtcNow;
+            WriteLog($"Starting {version}\nEXE: {exe}\nWorking directory: {workingDirectory}");
+
+            var process = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = exe,
+                    WorkingDirectory = workingDirectory,
+                    UseShellExecute = false,
+                    CreateNoWindow = false,
+                    ErrorDialog = false
+                },
+                EnableRaisingEvents = true
+            };
+
+            process.Exited += (_, _) => OnGameExited(process, version, exe, gameStartedAt);
+            gameProcess = process;
+
+            if (!process.Start())
+                throw new InvalidOperationException("O Windows não iniciou o processo do jogo.");
+
+            // Keep the launcher alive but hidden. If Unity exits or crashes, the user returns here.
+            Hide();
+            ReleaseImages();
         }
-        catch (Exception ex) { MessageBox.Show(ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        catch (Exception ex)
+        {
+            WriteLog($"Could not start {version}: {ex}");
+            gameProcess?.Dispose();
+            gameProcess = null;
+            LoadImages();
+            timer.Start();
+            Show();
+            Activate();
+            MessageBox.Show($"Não consegui iniciar Amanda {version}.\n\n{ex.Message}\n\nRegistro:\n{logPath}",
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void OnGameExited(Process process, string version, string exe, DateTime started)
+    {
+        int exitCode = -1;
+        try { exitCode = process.ExitCode; } catch { }
+        TimeSpan runtime = DateTime.UtcNow - started;
+
+        WriteLog($"Game process ended: {version}; ExitCode={exitCode}; Runtime={runtime.TotalSeconds:0.0}s; EXE={exe}");
+
+        try
+        {
+            if (IsDisposed || !IsHandleCreated)
+                return;
+
+            BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed)
+                    return;
+
+                gameProcess?.Dispose();
+                gameProcess = null;
+                LoadImages();
+                WindowState = FormWindowState.Maximized;
+                TopMost = false;
+                timer.Start();
+                Show();
+                Activate();
+                Invalidate();
+
+                if (exitCode != 0 || runtime < TimeSpan.FromSeconds(20))
+                {
+                    string detail = exitCode != 0
+                        ? $"O Windows encerrou o processo com código {exitCode}."
+                        : "O processo fechou poucos segundos depois de iniciar.";
+                    MessageBox.Show(
+                        $"Amanda {version} foi encerrado.\n\n{detail}\n\n" +
+                        $"O menu permaneceu aberto e registrou o problema em:\n{logPath}\n\n" +
+                        "O launcher não altera os arquivos originais do jogo.",
+                        Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }));
+        }
+        catch (Exception ex)
+        {
+            WriteLog("Could not restore menu after game exit: " + ex);
+        }
+    }
+
+    private void WriteLog(string message)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+            File.AppendAllText(logPath,
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}{Environment.NewLine}{Environment.NewLine}");
+        }
+        catch { }
+    }
+
+    private sealed class MenuSettings
+    {
+        public string? SelectedVersion { get; set; }
+        public bool MusicEnabled { get; set; } = true;
+    }
+
+    private static class MciAudio
+    {
+        private const string Alias = "AmandaMenuMusic";
+
+        [DllImport("winmm.dll", EntryPoint = "mciSendStringW", CharSet = CharSet.Unicode)]
+        private static extern int MciSendString(string command, StringBuilder? returnValue,
+            int returnLength, IntPtr callback);
+
+        public static int OpenAndPlay(string path, int volume)
+        {
+            StopAndClose();
+            int open = MciSendString(
+                $"open \"{path}\" type waveaudio alias {Alias}", null, 0, IntPtr.Zero);
+            if (open != 0)
+                return open;
+
+            int setVolume = MciSendString(
+                $"setaudio {Alias} volume to {Math.Clamp(volume, 0, 1000)}", null, 0, IntPtr.Zero);
+            if (setVolume != 0)
+            {
+                StopAndClose();
+                return setVolume;
+            }
+
+            int play = MciSendString($"play {Alias} repeat", null, 0, IntPtr.Zero);
+            if (play != 0)
+                StopAndClose();
+            return play;
+        }
+
+        public static void StopAndClose()
+        {
+            _ = MciSendString($"stop {Alias}", null, 0, IntPtr.Zero);
+            _ = MciSendString($"close {Alias}", null, 0, IntPtr.Zero);
+        }
     }
 }
 
