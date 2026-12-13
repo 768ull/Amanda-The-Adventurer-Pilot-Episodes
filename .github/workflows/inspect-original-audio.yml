@@ -1,0 +1,60 @@
+name: Inspect original Amanda soundtrack assets
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "windows/tools/inspect_original_audio.py"
+      - ".github/workflows/inspect-original-audio.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Download and extract original Windows game archives
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $headers = @{ "User-Agent" = "Amanda-Original-Audio-Inspector" }
+          $release = Invoke-RestMethod "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/Amanda" -Headers $headers
+          $items = @(
+            @{v="v1"; n="Amanda.v1.zip"},
+            @{v="v1.1"; n="Amanda.v1.1.zip"},
+            @{v="v1.2"; n="Amanda.v1.2.zip"},
+            @{v="v1.3"; n="Amanda.V1.3.zip"},
+            @{v="v1.4.2"; n="Amanda.V1.4.2.zip"}
+          )
+          New-Item -ItemType Directory "payload/Games" -Force | Out-Null
+          foreach ($item in $items) {
+            $asset = $release.assets | Where-Object name -eq $item.n | Select-Object -First 1
+            if (!$asset) { throw "Original archive missing: $($item.n)" }
+            $zip = Join-Path $env:RUNNER_TEMP $item.n
+            Invoke-WebRequest $asset.browser_download_url -OutFile $zip -Headers $headers
+            $dest = "payload/Games/$($item.v)"
+            New-Item -ItemType Directory $dest -Force | Out-Null
+            Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+            Write-Host "Extracted $($item.v)"
+          }
+      - name: Extract Unity AudioClip samples
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install --disable-pip-version-check UnityPy mutagen
+          python windows/tools/inspect_original_audio.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Amanda-original-audio-inventory
+          path: |
+            review/original-audio/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
