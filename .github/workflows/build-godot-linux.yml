@@ -15,7 +15,7 @@ permissions:
 
 concurrency:
   group: amanda-godot-linux
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build-linux:
@@ -103,8 +103,18 @@ jobs:
         run: |
           set -euo pipefail
           PROJECT="$GITHUB_WORKSPACE/godot/AmandaGodot"
-          "$GODOT_BIN" --headless --editor --path "$PROJECT" --quit --import
-          "$GODOT_BIN" --headless --path "$PROJECT" --quit-after 3
+          IMPORT_LOG="$RUNNER_TEMP/godot-import.log"
+          SMOKE_LOG="$RUNNER_TEMP/godot-smoke.log"
+
+          "$GODOT_BIN" --headless --editor --path "$PROJECT" --quit --import 2>&1 | tee "$IMPORT_LOG"
+          "$GODOT_BIN" --headless --path "$PROJECT" --quit-after 3 2>&1 | tee "$SMOKE_LOG"
+
+          for log in "$IMPORT_LOG" "$SMOKE_LOG"; do
+            if grep -E "SCRIPT ERROR:|Parse Error:|ERROR:" "$log"; then
+              echo "Godot reported script/import errors; refusing to publish a broken Linux build."
+              exit 1
+            fi
+          done
 
       - name: Export native Linux executable
         shell: bash
