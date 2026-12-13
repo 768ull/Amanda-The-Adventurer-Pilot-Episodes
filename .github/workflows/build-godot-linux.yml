@@ -116,7 +116,7 @@ jobs:
             fi
           done
 
-      - name: Export native Linux executable
+      - name: Export full Linux collection with all five versions
         shell: bash
         run: |
           set -euo pipefail
@@ -128,73 +128,222 @@ jobs:
           file "$PROJECT/build/Amanda-Godot-Linux.x86_64"
           tar -czf "dist/Amanda-Godot-Linux-x86_64.tar.gz" -C "$PROJECT/build" "Amanda-Godot-Linux.x86_64"
 
-      - name: Write build report
+      - name: Export five individual Linux versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_PROJECT="$GITHUB_WORKSPACE/godot/AmandaGodot"
+          VARIANT_ROOT="$RUNNER_TEMP/amanda-godot-variants"
+          mkdir -p "$VARIANT_ROOT" dist
+
+          for version in v1 v1.1 v1.2 v1.3 v1.4.2; do
+            echo "::group::Building Amanda $version for Linux"
+            VARIANT_PROJECT="$VARIANT_ROOT/$version"
+            cp -a "$BASE_PROJECT" "$VARIANT_PROJECT"
+
+            # Each package contains only the selected source version.
+            rm -rf "$VARIANT_PROJECT/.godot" "$VARIANT_PROJECT/build"
+            for asset_dir in "$VARIANT_PROJECT/assets/recovered"/*; do
+              [ -d "$asset_dir" ] || continue
+              if [ "$(basename "$asset_dir")" != "$version" ]; then
+                rm -rf "$asset_dir"
+              fi
+            done
+            printf '{ "versions": ["%s"] }\n' "$version" > "$VARIANT_PROJECT/build_versions.json"
+
+            IMPORT_LOG="$RUNNER_TEMP/import-$version.log"
+            SMOKE_LOG="$RUNNER_TEMP/smoke-$version.log"
+            "$GODOT_BIN" --headless --editor --path "$VARIANT_PROJECT" --quit --import 2>&1 | tee "$IMPORT_LOG"
+            "$GODOT_BIN" --headless --path "$VARIANT_PROJECT" --quit-after 3 2>&1 | tee "$SMOKE_LOG"
+
+            for log in "$IMPORT_LOG" "$SMOKE_LOG"; do
+              if grep -E "SCRIPT ERROR:|Parse Error:|ERROR:" "$log"; then
+                echo "Godot reported errors while building Amanda $version."
+                exit 1
+              fi
+            done
+
+            OUTPUT="Amanda-Godot-Linux-$version.x86_64"
+            mkdir -p "$VARIANT_PROJECT/build"
+            "$GODOT_BIN" --headless --path "$VARIANT_PROJECT" --export-release "Linux/X11" "$VARIANT_PROJECT/build/$OUTPUT"
+            test -s "$VARIANT_PROJECT/build/$OUTPUT"
+            chmod +x "$VARIANT_PROJECT/build/$OUTPUT"
+            tar -czf "dist/Amanda-Godot-Linux-$version-x86_64.tar.gz" -C "$VARIANT_PROJECT/build" "$OUTPUT"
+            test -s "dist/Amanda-Godot-Linux-$version-x86_64.tar.gz"
+            echo "Built Amanda $version: $(stat -c%s "dist/Amanda-Godot-Linux-$version-x86_64.tar.gz") bytes"
+            echo "::endgroup::"
+          done
+
+      - name: Write full and per-version build reports
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import json
           from pathlib import Path
+
           manifest = Path("godot/AmandaGodot/assets/recovery_manifest.json")
           data = json.loads(manifest.read_text(encoding="utf-8"))
-          lines = [
+          intro = [
               "# Amanda Godot Linux build",
               "",
               "- Engine: Godot 4.8 Standard",
-              "- Renderer: Compatibility (OpenGL 3.3 / OpenGL ES 3.0 class)",
+              "- Renderer: Compatibility",
               "- Target: Linux x86_64",
               "- Recovery source: Amanda-Deep-Recovery-UABEA-IL2CPP",
+              "",
+          ]
+          full_lines = intro + [
+              "## Complete collection",
+              "",
+              "This package contains all five recovered versions, selectable in the startup menu.",
               "",
               "| Version | Importable files copied |",
               "|---|---:|",
           ]
-          for version in data["versions"]:
-              lines.append(f"| {version['version']} | {version['files_copied']} |")
-          lines += [
+          for item in data["versions"]:
+              full_lines.append(f"| {item['version']} | {item['files_copied']} |")
+          full_lines += [
               "",
               "This is an early native Godot port prototype, not a complete recreation of all original scenes, story logic, animation and video playback.",
           ]
-          Path("dist/BUILD-REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-          PY
-          cat dist/BUILD-REPORT.md
+          Path("dist/BUILD-REPORT.md").write_text("\n".join(full_lines) + "\n", encoding="utf-8")
 
-      - name: Upload Godot Linux prototype
+          for item in data["versions"]:
+              version = item["version"]
+              report = intro + [
+                  f"## Amanda {version} — individual package",
+                  "",
+                  f"- Importable resources copied for this version: {item['files_copied']}",
+                  f"- Skipped unsupported/invalid resources: {item['files_skipped']}",
+                  "",
+                  "This individual package contains only this recovered version. It remains an early Godot port prototype and does not contain the complete original campaign.",
+              ]
+              Path(f"dist/BUILD-REPORT-{version}.md").write_text("\n".join(report) + "\n", encoding="utf-8")
+          PY
+          ls -lh dist/
+
+      - name: Upload all Godot Linux packages
         uses: actions/upload-artifact@v4
         with:
-          name: Amanda-Godot-Linux-x86_64-Prototype
-          path: |
-            dist/Amanda-Godot-Linux-x86_64.tar.gz
-            dist/BUILD-REPORT.md
+          name: Amanda-Godot-Linux-All-Versions
+          path: dist/*
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
 
-      - name: Publish Godot Linux prototype in GitHub Versions
+      - name: Publish complete five-version Godot collection
         uses: softprops/action-gh-release@v2
         with:
           tag_name: Amanda-Godot-Linux-Prototype-v1
-          name: Amanda — Protótipo Godot para Linux v1
+          name: Amanda — Protótipo Godot para Linux (Coleção completa)
           target_commitish: main
           draft: false
           prerelease: true
           make_latest: false
           generate_release_notes: false
           body: |
-            ## Amanda — Protótipo Linux (Godot)
+            ## Amanda — Protótipo Linux (Godot) — Coleção completa
 
-            Esta é uma versão de testes separada dos instaladores Windows e dos arquivos originais do repositório.
+            Contém as cinco versões recuperadas (v1, v1.1, v1.2, v1.3 e v1.4.2), selecionáveis no menu inicial do protótipo.
 
             - Plataforma: Linux x86_64
             - Motor: Godot 4.8 Standard
             - Renderizador: Compatibility
-            - Pacote: Amanda-Godot-Linux-x86_64.tar.gz
-
-            Para executar: extraia o arquivo, dê permissão de execução ao binário com
-            `chmod +x Amanda-Godot-Linux.x86_64` e inicie-o no Linux.
 
             **Aviso:** esta é uma reconstrução em estágio de protótipo. Ainda não contém a campanha completa, todas as cenas, animações, vídeos e lógica original.
           files: |
             dist/Amanda-Godot-Linux-x86_64.tar.gz
             dist/BUILD-REPORT.md
+          fail_on_unmatched_files: true
+          overwrite_files: true
+
+      - name: Publish Amanda v1 — Godot Linux
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: Amanda-Godot-Linux-v1
+          name: Amanda v1 — Linux (Godot)
+          target_commitish: main
+          draft: false
+          prerelease: true
+          make_latest: false
+          generate_release_notes: false
+          body: |
+            Protótipo independente da versão original Amanda v1, reconstruído em Godot 4.8 para Linux x86_64. Esta edição contém apenas os recursos recuperados de v1 e ainda não é a campanha completa.
+          files: |
+            dist/Amanda-Godot-Linux-v1-x86_64.tar.gz
+            dist/BUILD-REPORT-v1.md
+          fail_on_unmatched_files: true
+          overwrite_files: true
+
+      - name: Publish Amanda v1.1 — Godot Linux
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: Amanda-Godot-Linux-v1.1
+          name: Amanda v1.1 — Linux (Godot)
+          target_commitish: main
+          draft: false
+          prerelease: true
+          make_latest: false
+          generate_release_notes: false
+          body: |
+            Protótipo independente da versão original Amanda v1.1, reconstruído em Godot 4.8 para Linux x86_64. Esta edição contém apenas os recursos recuperados de v1.1 e ainda não é a campanha completa.
+          files: |
+            dist/Amanda-Godot-Linux-v1.1-x86_64.tar.gz
+            dist/BUILD-REPORT-v1.1.md
+          fail_on_unmatched_files: true
+          overwrite_files: true
+
+      - name: Publish Amanda v1.2 — Godot Linux
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: Amanda-Godot-Linux-v1.2
+          name: Amanda v1.2 — Linux (Godot)
+          target_commitish: main
+          draft: false
+          prerelease: true
+          make_latest: false
+          generate_release_notes: false
+          body: |
+            Protótipo independente da versão original Amanda v1.2, reconstruído em Godot 4.8 para Linux x86_64. Esta edição contém apenas os recursos recuperados de v1.2 e ainda não é a campanha completa.
+          files: |
+            dist/Amanda-Godot-Linux-v1.2-x86_64.tar.gz
+            dist/BUILD-REPORT-v1.2.md
+          fail_on_unmatched_files: true
+          overwrite_files: true
+
+      - name: Publish Amanda v1.3 — Godot Linux
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: Amanda-Godot-Linux-v1.3
+          name: Amanda v1.3 — Linux (Godot)
+          target_commitish: main
+          draft: false
+          prerelease: true
+          make_latest: false
+          generate_release_notes: false
+          body: |
+            Protótipo independente da versão original Amanda v1.3, reconstruído em Godot 4.8 para Linux x86_64. Esta edição contém apenas os recursos recuperados de v1.3 e ainda não é a campanha completa.
+          files: |
+            dist/Amanda-Godot-Linux-v1.3-x86_64.tar.gz
+            dist/BUILD-REPORT-v1.3.md
+          fail_on_unmatched_files: true
+          overwrite_files: true
+
+      - name: Publish Amanda v1.4.2 — Godot Linux
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: Amanda-Godot-Linux-v1.4.2
+          name: Amanda v1.4.2 — Linux (Godot)
+          target_commitish: main
+          draft: false
+          prerelease: true
+          make_latest: false
+          generate_release_notes: false
+          body: |
+            Protótipo independente da versão original Amanda v1.4.2, reconstruído em Godot 4.8 para Linux x86_64. Esta edição contém apenas os recursos recuperados de v1.4.2 e ainda não é a campanha completa.
+          files: |
+            dist/Amanda-Godot-Linux-v1.4.2-x86_64.tar.gz
+            dist/BUILD-REPORT-v1.4.2.md
           fail_on_unmatched_files: true
           overwrite_files: true
