@@ -2,7 +2,7 @@ extends Node3D
 
 const PlayerController = preload("res://scripts/player.gd")
 const TelevisionScript = preload("res://scripts/television.gd")
-const VERSION_IDS: Array[String] = ["v1", "v1.1", "v1.2", "v1.3", "v1.4.2"]
+const ALL_VERSION_IDS: Array[String] = ["v1", "v1.1", "v1.2", "v1.3", "v1.4.2"]
 const IMAGE_EXTENSIONS: Array[String] = ["png", "jpg", "jpeg", "webp"]
 const AUDIO_EXTENSIONS: Array[String] = ["wav", "ogg", "mp3"]
 const MODEL_EXTENSIONS: Array[String] = ["glb", "gltf", "obj", "fbx"]
@@ -10,7 +10,8 @@ const VIDEO_EXTENSIONS: Array[String] = ["ogv", "webm", "mp4", "mkv"]
 
 var player: CharacterBody3D
 var audio_player: AudioStreamPlayer
-var selected_version: String = "v1.4.2"
+var version_ids: Array[String] = ALL_VERSION_IDS.duplicate()
+var selected_version: String = "v1"
 
 var ui_layer: CanvasLayer
 var title_overlay: ColorRect
@@ -27,12 +28,43 @@ var game_started: bool = false
 
 
 func _ready() -> void:
+	_load_version_configuration()
 	add_to_group("game_root")
 	_configure_input_map()
 	_build_world()
 	_build_player()
 	_build_interface()
 	_refresh_recovery_index()
+
+
+
+func _load_version_configuration() -> void:
+	var config_path := "res://build_versions.json"
+	if not FileAccess.file_exists(config_path):
+		return
+
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(config_path))
+	if typeof(parsed) != TYPE_DICTIONARY:
+		push_warning("build_versions.json is invalid; using all recovered versions.")
+		return
+
+	var configured: Variant = parsed.get("versions", [])
+	if not configured is Array:
+		push_warning("build_versions.json does not contain a versions array; using all recovered versions.")
+		return
+
+	var filtered: Array[String] = []
+	for item in configured:
+		var version_id := str(item)
+		if ALL_VERSION_IDS.has(version_id) and not filtered.has(version_id):
+			filtered.append(version_id)
+
+	if filtered.is_empty():
+		push_warning("No recognized Amanda version was configured; using all recovered versions.")
+		return
+
+	version_ids = filtered
+	selected_version = version_ids[0]
 
 
 func _configure_input_map() -> void:
@@ -215,9 +247,10 @@ func _build_interface() -> void:
 
 	version_select = OptionButton.new()
 	version_select.custom_minimum_size = Vector2(360.0, 42.0)
-	for version in VERSION_IDS:
+	for version in version_ids:
 		version_select.add_item("Amanda " + version)
-	version_select.select(VERSION_IDS.size() - 1)
+	version_select.select(0)
+	_on_version_selected(0)
 	version_select.item_selected.connect(_on_version_selected)
 	title_column.add_child(version_select)
 
@@ -301,8 +334,8 @@ func subtitle_column_add(parent: VBoxContainer, label: Label) -> void:
 
 
 func _on_version_selected(index: int) -> void:
-	if index >= 0 and index < VERSION_IDS.size():
-		selected_version = VERSION_IDS[index]
+	if index >= 0 and index < version_ids.size():
+		selected_version = version_ids[index]
 
 
 func _start_game() -> void:
@@ -345,7 +378,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _refresh_recovery_index() -> void:
-	for version in VERSION_IDS:
+	for version in version_ids:
 		var files := _collect_files("res://assets/recovered/" + version)
 		var counts := _count_asset_types(files)
 		print("Amanda ", version, " recovered files: ", files.size(), " | ", counts)
