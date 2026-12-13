@@ -22,8 +22,8 @@ concurrency:
 
 jobs:
   recover:
-    name: UnityRift recovery \${{ matrix.version }}
-    if: \${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    name: UnityRift recovery ${{ matrix.version }}
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 180
     strategy:
@@ -77,26 +77,26 @@ jobs:
           $ErrorActionPreference = "Stop"
           $releaseUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/Amanda"
           $release = Invoke-RestMethod -Uri $releaseUrl -Headers @{ "User-Agent" = "Amanda-UnityRift-Recovery" }
-          $asset = $release.assets | Where-Object { $_.name -ceq "\${{ matrix.archive }}" } | Select-Object -First 1
-          if (-not $asset) { throw "Original release asset was not found: \${{ matrix.archive }}" }
+          $asset = $release.assets | Where-Object { $_.name -ceq "${{ matrix.archive }}" } | Select-Object -First 1
+          if (-not $asset) { throw "Original release asset was not found: ${{ matrix.archive }}" }
 
-          $zipPath = Join-Path $env:RUNNER_TEMP "\${{ matrix.archive }}"
+          $zipPath = Join-Path $env:RUNNER_TEMP "${{ matrix.archive }}"
           $sourceRoot = Join-Path $env:RUNNER_TEMP "Amanda-UnityRift-Source"
           New-Item -ItemType Directory -Path $sourceRoot -Force | Out-Null
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers @{ "User-Agent" = "Amanda-UnityRift-Recovery" }
           Expand-Archive -LiteralPath $zipPath -DestinationPath $sourceRoot -Force
 
           $gameExe = Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Filter "Amanda The Adventurer.exe" | Select-Object -First 1
-          if (-not $gameExe) { throw "Amanda The Adventurer.exe was not found in \${{ matrix.archive }}." }
+          if (-not $gameExe) { throw "Amanda The Adventurer.exe was not found in ${{ matrix.archive }}." }
           $gameRoot = $gameExe.Directory.FullName
           $dataFolder = Join-Path $gameRoot ($gameExe.BaseName + "_Data")
           if (-not (Test-Path $dataFolder)) {
             $candidate = Get-ChildItem -LiteralPath $gameRoot -Directory -Filter "*_Data" | Select-Object -First 1
             if ($candidate) { $dataFolder = $candidate.FullName }
           }
-          if (-not (Test-Path $dataFolder)) { throw "Unity *_Data directory was not found for \${{ matrix.version }}." }
+          if (-not (Test-Path $dataFolder)) { throw "Unity *_Data directory was not found for ${{ matrix.version }}." }
 
-          $outputRoot = Join-Path $env:GITHUB_WORKSPACE "unityrift-recovery/\${{ matrix.folder }}"
+          $outputRoot = Join-Path $env:GITHUB_WORKSPACE "unityrift-recovery/${{ matrix.folder }}"
           New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
           "AMANDA_GAME_ROOT=$gameRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "UNITYRIFT_OUTPUT=$outputRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -114,9 +114,9 @@ jobs:
           New-Item -ItemType Directory -Path $logs -Force | Out-Null
 
           $results = [System.Collections.Generic.List[string]]::new()
-          $results.Add("# UnityRift supplemental recovery - \${{ matrix.version }}")
+          $results.Add("# UnityRift supplemental recovery - ${{ matrix.version }}")
           $results.Add("")
-          $results.Add("Source: \${{ matrix.archive }}")
+          $results.Add("Source: ${{ matrix.archive }}")
           $results.Add("Tool: UnityRift CLI 0.24.0 (.NET 8)")
           $results.Add("The outputs are supplemental exports, kept separate from the AssetRipper reconstructed Unity project.")
           $results.Add("")
@@ -141,7 +141,7 @@ jobs:
               $code = 99
             }
             $status = if ($code -eq 0) { "completed" } elseif ($code -eq 2) { "completed with partial asset failures" } else { "failed (exit $code)" }
-            $passResults.Add("- \${Name}: $status")
+            $passResults.Add("- ${Name}: $status")
             Write-Host "UnityRift pass '$Name' exit code: $code"
           }
 
@@ -222,8 +222,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Amanda-UnityRift-Recovery-\${{ matrix.version }}
-          path: unityrift-recovery/\${{ matrix.folder }}/
+          name: Amanda-UnityRift-Recovery-${{ matrix.version }}
+          path: unityrift-recovery/${{ matrix.folder }}/
           if-no-files-found: warn
           compression-level: 0
           retention-days: 30
