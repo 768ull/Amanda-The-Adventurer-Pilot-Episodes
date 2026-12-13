@@ -10,7 +10,10 @@
 [Setup]
 AppId=Amanda-The-Adventure-Pilot-Episode-Collections
 AppName={#AppName}
-AppVersion=1.0.2
+AppVersion=1.0.3
+CloseApplications=force
+CloseApplicationsFilter=Amanda The Adventurer.exe,AmandaLauncher.exe,UnityCrashHandler64.exe,UnityCrashHandler32.exe
+RestartApplications=no
 AppPublisher=768ull
 DefaultDirName={autopf}\Amanda The Adventure Pilot Episode Collections
 DefaultGroupName={#ShortcutName}
@@ -33,7 +36,7 @@ Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortugue
 Name: "desktopicon"; Description: "Criar atalho na área de trabalho"; GroupDescription: "Atalhos:"; Flags: checkedonce
 
 [Files]
-Source: "{#PayloadDir}\Games\*"; DestDir: "{app}\Games"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PayloadDir}\Games\*"; DestDir: "{app}\Games"; Flags: ignoreversion recursesubdirs createallsubdirs restartreplace
 Source: "launcher\publish\AmandaLauncher.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "launcher\Assets\Amanda.ico"; DestDir: "{app}\Assets"; Flags: ignoreversion
 Source: "launcher\Assets\Amanda.png"; DestDir: "{app}\Assets"; Flags: ignoreversion
