@@ -34,8 +34,10 @@ jobs:
           $toolDir = Join-Path $env:RUNNER_TEMP "AssetRipper"
           Invoke-WebRequest -Uri $toolUrl -OutFile $toolZip -Headers @{ "User-Agent" = "Amanda-Unity-Reconstruction" }
           Expand-Archive -LiteralPath $toolZip -DestinationPath $toolDir -Force
-          $app = Get-ChildItem -LiteralPath $toolDir -Recurse -File -Filter "AssetRipper.GUI.Free.exe" | Select-Object -First 1
-          if (-not $app) { throw "AssetRipper.exe was not found in the official Windows x64 release." }
+          $exeFiles = @(Get-ChildItem -LiteralPath $toolDir -Recurse -File -Filter "*.exe")
+          $exeFiles | ForEach-Object { Write-Host "AssetRipper archive executable: $($_.FullName)" }
+          $app = $exeFiles | Where-Object { $_.Name -match "^AssetRipper(\.GUI\.Free)?\.exe$" } | Select-Object -First 1
+          if (-not $app) { throw "No AssetRipper executable was found. Archive files: $((Get-ChildItem -LiteralPath $toolDir -Recurse -File | Select-Object -First 30 -ExpandProperty FullName) -join '; ')" }
           "ASSET_RIPPER_EXE=$($app.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Download and reconstruct all five game versions
