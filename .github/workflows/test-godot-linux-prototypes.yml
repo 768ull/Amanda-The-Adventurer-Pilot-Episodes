@@ -1,4 +1,5 @@
 name: Test Amanda Godot Linux prototypes in Ubuntu VMs
+# Capture validation run for the manifest-based asset index and TV collision fix.
 
 on:
   push:
