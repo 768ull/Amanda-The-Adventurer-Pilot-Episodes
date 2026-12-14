@@ -906,7 +906,7 @@ internal sealed class Menu : Form
     private const int GWL_STYLE = -16;
     private const int GWL_EXSTYLE = -20;
     private const long WS_CHILD = 0x40000000L;
-    private const long WS_POPUP = unchecked((int)0x80000000);
+    private const long WS_POPUP = 0x80000000L;
     private const long WS_CAPTION = 0x00C00000L;
     private const long WS_THICKFRAME = 0x00040000L;
     private const long WS_SYSMENU = 0x00080000L;
