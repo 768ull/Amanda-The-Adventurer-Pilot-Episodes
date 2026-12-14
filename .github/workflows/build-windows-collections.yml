@@ -251,7 +251,7 @@ jobs:
       - name: Publish a separate collection release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: Amanda-Windows-Collections-v1
+          tag_name: Amanda-Windows-Collections-v1.0.4
           name: "Amanda The Adventure: Pilot Episode Collections - Windows"
           target_commitish: main
           draft: false
@@ -259,6 +259,7 @@ jobs:
           make_latest: false
           generate_release_notes: false
           body: |
+            Versão 1.0.4: os jogos Unity são integrados dentro da janela do launcher, sem uma segunda janela/entrada na barra de tarefas. F10 retorna ao seletor de versões; Ctrl+Shift+F10 é a alternativa caso F10 esteja reservado por outro aplicativo.
             Correção 1.0.3: o instalador fecha processos Amanda em uso e agenda a substituição de executáveis bloqueados para a reinicialização.
             Correção 1.0.2: fundo azul limpo sem textos de OSD, música original em loop e seleção persistente das versões.
             Correção 1.0.1: removidos caracteres inválidos dos nomes internos de pastas e atalhos do Windows.
