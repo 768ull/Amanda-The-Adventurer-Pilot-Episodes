@@ -9,6 +9,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace AmandaLauncher;
@@ -37,6 +38,15 @@ internal sealed class Menu : Form
     private bool mouseSelectionEnabled = true;
     private Process? gameProcess;
     private DateTime gameStartedAt;
+    private readonly Panel gameHostPanel = new() { Dock = DockStyle.Fill, BackColor = Color.Black, Visible = false };
+    private readonly System.Windows.Forms.Timer attachTimer = new() { Interval = 250 };
+    private DateTime attachDeadlineUtc;
+    private bool gameMode;
+    private bool restoringMenu;
+    private bool gameWindowAttached;
+    private IntPtr gameWindowHandle;
+    private const int ReturnHotkeyId = 0xA11A;
+    private const int FallbackReturnHotkeyId = 0xA11B;
     private string? launchedVersion;
     private string? launchedExecutable;
 
@@ -49,6 +59,10 @@ internal sealed class Menu : Form
         BackColor = Color.FromArgb(0, 8, 35);
         DoubleBuffered = true;
         KeyPreview = true;
+
+        Controls.Add(gameHostPanel);
+        gameHostPanel.Resize += (_, _) => ResizeEmbeddedGameWindow();
+        attachTimer.Tick += (_, _) => TryAttachGameWindow();
 
         LoadSettings();
         LoadImages();
@@ -69,15 +83,56 @@ internal sealed class Menu : Form
         FormClosed += (_, _) =>
         {
             timer.Stop();
+            attachTimer.Stop();
             StopMusic();
             ReleaseImages();
             noiseTexture?.Dispose();
             noiseTexture = null;
+            try
+            {
+                if (gameProcess != null && !gameProcess.HasExited)
+                    gameProcess.Kill(entireProcessTree: true);
+            }
+            catch { }
             try { gameProcess?.Dispose(); } catch { }
         };
 
         if (musicEnabled)
             StartMusic();
+    }
+
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        bool registered = RegisterHotKey(Handle, ReturnHotkeyId, MOD_NOREPEAT, VK_F10);
+        if (!registered)
+        {
+            bool fallback = RegisterHotKey(Handle, FallbackReturnHotkeyId,
+                MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F10);
+            WriteLog(fallback
+                ? "F10 global hotkey was busy; fallback Ctrl+Shift+F10 registered."
+                : "Could not register the global return hotkey.");
+        }
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        try { UnregisterHotKey(Handle, ReturnHotkeyId); } catch { }
+        try { UnregisterHotKey(Handle, FallbackReturnHotkeyId); } catch { }
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_HOTKEY &&
+            (m.WParam.ToInt32() == ReturnHotkeyId || m.WParam.ToInt32() == FallbackReturnHotkeyId))
+        {
+            if (gameMode)
+                _ = ReturnToVersionMenuAsync();
+            return;
+        }
+        base.WndProc(ref m);
     }
 
     private void LoadSettings()
@@ -309,7 +364,7 @@ internal sealed class Menu : Form
         }
 
         using var footer = new Font("Arial", 13, FontStyle.Bold);
-        g.DrawString("← → SELECIONAR     ENTER INICIAR     M LIGAR/DESLIGAR MÚSICA     F11 JANELA     ESC SAIR",
+        g.DrawString("← → SELECIONAR     ENTER INICIAR     F10 VOLTAR AO SELETOR DURANTE O JOGO     M MÚSICA     F11 JANELA     ESC SAIR",
             footer, Brushes.White, new Rectangle(10, Height - 55, Width - 20, 30), center);
     }
 
@@ -327,7 +382,11 @@ internal sealed class Menu : Form
 
     private void HandleKeys(object? sender, KeyEventArgs e)
     {
-        if (e.KeyCode == Keys.F11 || (e.KeyCode == Keys.Enter && e.Alt))
+        if (gameMode && e.KeyCode == Keys.F10)
+        {
+            _ = ReturnToVersionMenuAsync();
+        }
+        else if (e.KeyCode == Keys.F11 || (e.KeyCode == Keys.Enter && e.Alt))
         {
             bool full = FormBorderStyle == FormBorderStyle.None;
             FormBorderStyle = full ? FormBorderStyle.Sizable : FormBorderStyle.None;
@@ -467,8 +526,7 @@ internal sealed class Menu : Form
         string root = Path.Combine(AppContext.BaseDirectory, "Games", version);
         string? exe = Directory.Exists(root)
             ? Directory.EnumerateFiles(root, "Amanda The Adventurer.exe", SearchOption.AllDirectories)
-                .OrderByDescending(p => new FileInfo(p).Length)
-                .FirstOrDefault()
+                .OrderByDescending(p => new FileInfo(p).Length).FirstOrDefault()
             : null;
 
         if (exe == null)
@@ -493,11 +551,17 @@ internal sealed class Menu : Form
             StopMusic();
             timer.Stop();
             TopMost = false;
-
             launchedVersion = version;
             launchedExecutable = exe;
             gameStartedAt = DateTime.UtcNow;
-            WriteLog($"Starting {version}\nEXE: {exe}\nWorking directory: {workingDirectory}");
+            gameMode = true;
+            restoringMenu = false;
+            gameWindowAttached = false;
+            gameWindowHandle = IntPtr.Zero;
+            gameHostPanel.BackColor = Color.Black;
+            gameHostPanel.Visible = true;
+            gameHostPanel.BringToFront();
+            WriteLog($"Starting {version} embedded in the launcher.\nEXE: {exe}\nWorking directory: {workingDirectory}");
 
             var process = new Process
             {
@@ -505,8 +569,10 @@ internal sealed class Menu : Form
                 {
                     FileName = exe,
                     WorkingDirectory = workingDirectory,
+                    Arguments = $"-screen-fullscreen 0 -screen-width {Math.Max(800, gameHostPanel.ClientSize.Width)} -screen-height {Math.Max(600, gameHostPanel.ClientSize.Height)}",
                     UseShellExecute = false,
                     CreateNoWindow = false,
+                    WindowStyle = ProcessWindowStyle.Hidden,
                     ErrorDialog = false
                 },
                 EnableRaisingEvents = true
@@ -514,30 +580,228 @@ internal sealed class Menu : Form
 
             process.Exited += (_, _) => OnGameExited(process, version, exe, gameStartedAt);
             gameProcess = process;
-
             if (!process.Start())
                 throw new InvalidOperationException("O Windows não iniciou o processo do jogo.");
 
-            // Keep the launcher alive but hidden. If Unity exits or crashes, the user returns here.
-            Hide();
-            ReleaseImages();
-            noiseTexture?.Dispose();
-            noiseTexture = null;
+            attachDeadlineUtc = DateTime.UtcNow.AddSeconds(30);
+            attachTimer.Start();
         }
         catch (Exception ex)
         {
             WriteLog($"Could not start {version}: {ex}");
-            gameProcess?.Dispose();
+            attachTimer.Stop();
+            try
+            {
+                if (gameProcess != null && !gameProcess.HasExited)
+                    gameProcess.Kill(entireProcessTree: true);
+            }
+            catch { }
+            try { gameProcess?.Dispose(); } catch { }
             gameProcess = null;
+            gameMode = false;
+            gameHostPanel.Visible = false;
             LoadImages();
             RegenerateNoiseTexture();
             timer.Start();
+            if (musicEnabled) StartMusic();
             Show();
             Activate();
-            if (musicEnabled) StartMusic();
             MessageBox.Show($"Não consegui iniciar Amanda {version}.\n\n{ex.Message}\n\nRegistro:\n{logPath}",
                 Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+    }
+
+    private void TryAttachGameWindow()
+    {
+        if (!gameMode || restoringMenu || gameWindowAttached || gameProcess == null)
+            return;
+
+        try
+        {
+            if (gameProcess.HasExited)
+                return;
+
+            IntPtr window = FindGameWindow(gameProcess);
+            if (window != IntPtr.Zero)
+            {
+                AttachGameWindow(window);
+                gameWindowHandle = window;
+                gameWindowAttached = true;
+                attachTimer.Stop();
+                WriteLog($"Embedded Unity window successfully. HWND=0x{window.ToInt64():X}; version={launchedVersion}");
+                SetForegroundWindow(Handle);
+                SetFocus(window);
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            WriteLog("Unity window embedding failed: " + ex);
+            _ = StopGameAndRestoreMenuAsync("Não consegui integrar a janela do jogo ao aplicativo.\n\n" + ex.Message);
+            return;
+        }
+
+        if (DateTime.UtcNow >= attachDeadlineUtc)
+        {
+            attachTimer.Stop();
+            _ = StopGameAndRestoreMenuAsync(
+                "O jogo iniciou, mas a janela dele não apareceu para o launcher dentro de 30 segundos.");
+        }
+    }
+
+    private void AttachGameWindow(IntPtr window)
+    {
+        if (!IsWindow(window))
+            throw new InvalidOperationException("A janela principal do jogo não está mais disponível.");
+
+        long style = GetWindowLongPtr(window, GWL_STYLE).ToInt64();
+        long exStyle = GetWindowLongPtr(window, GWL_EXSTYLE).ToInt64();
+        long childStyle = (style & ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU |
+                                     WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_CHILD | WS_VISIBLE;
+        long childExStyle = (exStyle & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
+
+        SetWindowLongPtr(window, GWL_STYLE, new IntPtr(childStyle));
+        SetWindowLongPtr(window, GWL_EXSTYLE, new IntPtr(childExStyle));
+
+        Marshal.SetLastPInvokeError(0);
+        IntPtr previousParent = SetParent(window, gameHostPanel.Handle);
+        int parentError = Marshal.GetLastWin32Error();
+        if (previousParent == IntPtr.Zero && parentError != 0)
+            throw new InvalidOperationException($"SetParent falhou com erro Win32 {parentError}.");
+
+        if (!SetWindowPos(window, IntPtr.Zero, 0, 0,
+            Math.Max(1, gameHostPanel.ClientSize.Width),
+            Math.Max(1, gameHostPanel.ClientSize.Height),
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW))
+            throw new InvalidOperationException("O Windows não conseguiu redimensionar a janela integrada.");
+
+        ShowWindow(window, SW_SHOW);
+    }
+
+    private void ResizeEmbeddedGameWindow()
+    {
+        if (!gameWindowAttached || gameWindowHandle == IntPtr.Zero || !IsWindow(gameWindowHandle))
+            return;
+
+        _ = SetWindowPos(gameWindowHandle, IntPtr.Zero, 0, 0,
+            Math.Max(1, gameHostPanel.ClientSize.Width),
+            Math.Max(1, gameHostPanel.ClientSize.Height),
+            SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    private static IntPtr FindGameWindow(Process process)
+    {
+        try
+        {
+            process.Refresh();
+            if (process.MainWindowHandle != IntPtr.Zero && IsWindow(process.MainWindowHandle))
+                return process.MainWindowHandle;
+
+            int targetPid = process.Id;
+            IntPtr fallback = IntPtr.Zero;
+            IntPtr unityWindow = IntPtr.Zero;
+            EnumWindows((hwnd, _) =>
+            {
+                GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid != (uint)targetPid || GetWindow(hwnd, GW_OWNER) != IntPtr.Zero)
+                    return true;
+
+                var className = new StringBuilder(128);
+                _ = GetClassName(hwnd, className, className.Capacity);
+                if (className.ToString().Contains("Unity", StringComparison.OrdinalIgnoreCase))
+                {
+                    unityWindow = hwnd;
+                    return false;
+                }
+                if (fallback == IntPtr.Zero)
+                    fallback = hwnd;
+                return true;
+            }, IntPtr.Zero);
+
+            return unityWindow != IntPtr.Zero ? unityWindow : fallback;
+        }
+        catch { return IntPtr.Zero; }
+    }
+
+    private async Task ReturnToVersionMenuAsync()
+    {
+        if (!gameMode || restoringMenu)
+            return;
+        await StopGameAndRestoreMenuAsync(null);
+    }
+
+    private async Task StopGameAndRestoreMenuAsync(string? errorMessage)
+    {
+        if (restoringMenu)
+            return;
+
+        restoringMenu = true;
+        attachTimer.Stop();
+        Process? process = gameProcess;
+        IntPtr window = gameWindowHandle;
+
+        if (process != null)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    if (window != IntPtr.Zero && IsWindow(window))
+                        _ = PostMessage(window, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                    else
+                        _ = process.CloseMainWindow();
+                }
+            }
+            catch (Exception ex) { WriteLog("Graceful game close failed: " + ex.Message); }
+
+            await Task.Run(() =>
+            {
+                try
+                {
+                    if (!process.HasExited && !process.WaitForExit(4000))
+                        process.Kill(entireProcessTree: true);
+                    if (!process.HasExited)
+                        process.WaitForExit(5000);
+                }
+                catch (Exception ex) { WriteLog("Stopping the game process failed: " + ex.Message); }
+            });
+        }
+
+        RestoreVersionMenu();
+        if (!string.IsNullOrWhiteSpace(errorMessage))
+            MessageBox.Show(errorMessage + "\n\nO seletor de versões foi reaberto.",
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
+    private void RestoreVersionMenu()
+    {
+        attachTimer.Stop();
+        try
+        {
+            if (gameWindowHandle != IntPtr.Zero && IsWindow(gameWindowHandle))
+            {
+                ShowWindow(gameWindowHandle, SW_HIDE);
+                _ = SetParent(gameWindowHandle, IntPtr.Zero);
+            }
+        }
+        catch { }
+
+        try { gameProcess?.Dispose(); } catch { }
+        gameProcess = null;
+        gameWindowHandle = IntPtr.Zero;
+        gameWindowAttached = false;
+        gameMode = false;
+        restoringMenu = false;
+        gameHostPanel.Visible = false;
+        TopMost = false;
+        WindowState = FormWindowState.Maximized;
+        LoadImages();
+        RegenerateNoiseTexture();
+        timer.Start();
+        if (musicEnabled) StartMusic();
+        Show();
+        Activate();
+        Invalidate();
     }
 
     private void OnGameExited(Process process, string version, string exe, DateTime started)
@@ -546,7 +810,6 @@ internal sealed class Menu : Form
         try { exitCode = process.ExitCode; } catch { }
         TimeSpan runtime = DateTime.UtcNow - started;
         string? playerLog = FindRecentUnityPlayerLog(started);
-
         WriteLog($"Game process ended: {version}; ExitCode={exitCode}; Runtime={runtime.TotalSeconds:0.0}s; EXE={exe}");
         if (playerLog != null)
             WriteLog("Unity Player.log: " + playerLog + Environment.NewLine + ReadLastLines(playerLog, 45));
@@ -555,23 +818,12 @@ internal sealed class Menu : Form
         {
             if (IsDisposed || !IsHandleCreated)
                 return;
-
             BeginInvoke(new Action(() =>
             {
-                if (IsDisposed)
+                if (IsDisposed || restoringMenu || !gameMode)
                     return;
 
-                gameProcess?.Dispose();
-                gameProcess = null;
-                LoadImages();
-                RegenerateNoiseTexture();
-                WindowState = FormWindowState.Maximized;
-                TopMost = false;
-                timer.Start();
-                Show();
-                Activate();
-                Invalidate();
-
+                RestoreVersionMenu();
                 if (exitCode != 0 || runtime < TimeSpan.FromSeconds(20))
                 {
                     string detail = exitCode != 0
@@ -579,17 +831,14 @@ internal sealed class Menu : Form
                         : "O processo fechou poucos segundos depois de iniciar.";
                     MessageBox.Show(
                         $"Amanda {version} foi encerrado.\n\n{detail}\n\n" +
-                        $"O menu permaneceu aberto e registrou o problema em:\n{logPath}\n" +
+                        $"O menu registrou o problema em:\n{logPath}\n" +
                         (playerLog != null ? $"Player.log do Unity: {playerLog}\n\n" : "\n") +
                         "O launcher não altera os arquivos originais do jogo.",
                         Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }));
         }
-        catch (Exception ex)
-        {
-            WriteLog("Could not restore menu after game exit: " + ex);
-        }
+        catch (Exception ex) { WriteLog("Could not restore menu after game exit: " + ex); }
     }
 
     private static string? FindRecentUnityPlayerLog(DateTime started)
@@ -637,6 +886,78 @@ internal sealed class Menu : Form
         }
         catch { }
     }
+
+    private const int WM_HOTKEY = 0x0312;
+    private const uint MOD_CONTROL = 0x0002;
+    private const uint MOD_SHIFT = 0x0004;
+    private const uint MOD_NOREPEAT = 0x4000;
+    private const uint VK_F10 = 0x79;
+    private const int GWL_STYLE = -16;
+    private const int GWL_EXSTYLE = -20;
+    private const long WS_CHILD = 0x40000000L;
+    private const long WS_POPUP = unchecked((int)0x80000000);
+    private const long WS_CAPTION = 0x00C00000L;
+    private const long WS_THICKFRAME = 0x00040000L;
+    private const long WS_SYSMENU = 0x00080000L;
+    private const long WS_MINIMIZEBOX = 0x00020000L;
+    private const long WS_MAXIMIZEBOX = 0x00010000L;
+    private const long WS_VISIBLE = 0x10000000L;
+    private const long WS_EX_TOOLWINDOW = 0x00000080L;
+    private const long WS_EX_APPWINDOW = 0x00040000L;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_FRAMECHANGED = 0x0020;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+    private const int SW_SHOW = 5;
+    private const int SW_HIDE = 0;
+    private const uint GW_OWNER = 4;
+    private const uint WM_CLOSE = 0x0010;
+
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint virtualKey);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int GetClassName(IntPtr hwnd, StringBuilder className, int maxCount);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetParent(IntPtr child, IntPtr newParent);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr GetWindowLongPtr64(IntPtr hwnd, int index);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
+    private static extern int GetWindowLong32(IntPtr hwnd, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtr64(IntPtr hwnd, int index, IntPtr value);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
+    private static extern int SetWindowLong32(IntPtr hwnd, int index, int value);
+
+    private static IntPtr GetWindowLongPtr(IntPtr hwnd, int index) =>
+        IntPtr.Size == 8 ? GetWindowLongPtr64(hwnd, index) : new IntPtr(GetWindowLong32(hwnd, index));
+
+    private static IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value) =>
+        IntPtr.Size == 8 ? SetWindowLongPtr64(hwnd, index, value) :
+            new IntPtr(SetWindowLong32(hwnd, index, value.ToInt32()));
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter,
+        int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetFocus(IntPtr hwnd);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
 
     private sealed class MenuSettings
     {
