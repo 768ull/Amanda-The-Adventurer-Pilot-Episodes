@@ -10,7 +10,7 @@
 [Setup]
 AppId=Amanda-The-Adventure-Pilot-Episode-Collections
 AppName={#AppName}
-AppVersion=1.0.3
+AppVersion=1.0.4
 CloseApplications=force
 CloseApplicationsFilter=Amanda The Adventurer.exe,AmandaLauncher.exe,UnityCrashHandler64.exe,UnityCrashHandler32.exe
 RestartApplications=no
