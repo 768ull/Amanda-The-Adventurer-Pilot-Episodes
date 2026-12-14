@@ -629,8 +629,19 @@ internal sealed class Menu : Form
                 gameWindowAttached = true;
                 attachTimer.Stop();
                 WriteLog($"Embedded Unity window successfully. HWND=0x{window.ToInt64():X}; version={launchedVersion}");
-                SetForegroundWindow(Handle);
-                SetFocus(window);
+                uint gameThreadId = GetWindowThreadProcessId(window, out _);
+                uint launcherThreadId = GetCurrentThreadId();
+                bool inputAttached = AttachThreadInput(launcherThreadId, gameThreadId, true);
+                try
+                {
+                    SetForegroundWindow(Handle);
+                    SetFocus(window);
+                }
+                finally
+                {
+                    if (inputAttached)
+                        AttachThreadInput(launcherThreadId, gameThreadId, false);
+                }
                 return;
             }
         }
@@ -956,6 +967,10 @@ internal sealed class Menu : Form
     private static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SetFocus(IntPtr hwnd);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool AttachThreadInput(uint attach, uint attachTo, bool attachState);
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
 
